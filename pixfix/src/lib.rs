@@ -1,26 +1,30 @@
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use base64::Engine;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, RgbaImage};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, State};
 
+use normalize_pixelart::batch::{run_batch, BatchEvent, BatchOptions, ResolvedInputs};
 use normalize_pixelart::color::lospec;
-use normalize_pixelart::color::palettes::ALL_PALETTES;
+use normalize_pixelart::color::palettes::{self, ALL_PALETTES};
 use normalize_pixelart::config::parse_hex_color;
 use normalize_pixelart::image_util::histogram::ColorHistogram;
 use normalize_pixelart::image_util::io;
 use normalize_pixelart::pipeline::{
-    DownscaleMode, PipelineConfig, PipelineDiagnostics, run_pipeline,
+    resolve_pipeline_config, run_pipeline, DownscaleMode, PaletteSource, PipelineConfig,
+    PipelineDiagnostics, PipelineOptions,
 };
+use normalize_pixelart::report::FileStatus;
 
 // ---------------------------------------------------------------------------
 // App state
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 struct AppState {
     original: Option<RgbaImage>,
     processed: Option<RgbaImage>,
@@ -28,19 +32,10 @@ struct AppState {
     diagnostics: Option<PipelineDiagnostics>,
     unique_colors: usize,
     sheet_tiles: Option<Vec<(u32, u32, RgbaImage)>>,
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            original: None,
-            processed: None,
-            config: PipelineConfig::default(),
-            diagnostics: None,
-            unique_colors: 0,
-            sheet_tiles: None,
-        }
-    }
+    /// Monotonic run counter. Pipeline results are stored only if no newer
+    /// run started while this one was executing, so a slow older run can't
+    /// overwrite a newer result during slider scrubbing.
+    generation: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -53,8 +48,10 @@ struct ImageInfo {
     width: u32,
     height: u32,
     grid_size: Option<f32>,
+    grid_pitch_y: Option<f32>,
     grid_confidence: Option<f32>,
     unique_colors: usize,
+    low_confidence_blocks: Option<u32>,
     grid_scores: Vec<(f32, f32)>,
     histogram: Vec<ColorEntry>,
 }
@@ -83,6 +80,93 @@ struct ProcessConfig {
     output_height: Option<u32>,
 }
 
+impl ProcessConfig {
+    /// Lower into the library's [`PipelineOptions`]. The original image
+    /// dimensions are needed to turn `output_scale` into absolute output
+    /// dimensions.
+    fn to_options(
+        &self,
+        original_width: u32,
+        original_height: u32,
+    ) -> Result<PipelineOptions, String> {
+        let downscale_mode = self.downscale_mode.parse::<DownscaleMode>()?;
+
+        // Precedence: custom palette > named palette > auto-extract.
+        let palette = if let Some(ref lines) = self.custom_palette {
+            let colors =
+                palettes::parse_hex_palette(&lines.join("\n")).map_err(|e| e.to_string())?;
+            if colors.is_empty() {
+                None
+            } else {
+                Some(PaletteSource::Custom {
+                    colors,
+                    label: None,
+                })
+            }
+        } else if let Some(ref name) = self.palette_name {
+            Some(PaletteSource::Named(name.clone()))
+        } else {
+            self.auto_colors.map(PaletteSource::AutoExtract)
+        };
+
+        let bg_color = match self.bg_color {
+            Some(ref hex) => Some(parse_hex_color(hex).map_err(|e| format!("background color: {}", e))?),
+            None => None,
+        };
+
+        // Explicit dimensions take priority over scale.
+        let (output_width, output_height) = if self.output_width.is_some() || self.output_height.is_some() {
+            (self.output_width, self.output_height)
+        } else {
+            match self.output_scale {
+                Some(scale) if scale > 1 => (
+                    Some(original_width * scale),
+                    Some(original_height * scale),
+                ),
+                _ => (None, None),
+            }
+        };
+
+        Ok(PipelineOptions {
+            grid_size: self.grid_size,
+            grid_phase: match (self.grid_phase_x, self.grid_phase_y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            },
+            max_grid_candidate: self.max_grid_candidate,
+            no_grid_detect: self.no_grid_detect.then_some(true),
+            downscale_mode: Some(downscale_mode),
+            keep_alpha: None,
+            logical_output: None,
+            aa_threshold: self.aa_threshold,
+            aa_skip: self.aa_threshold.map(|_| false),
+            aa_passes: None,
+            palette,
+            no_quantize: self.no_quantize.then_some(true),
+            seed: None,
+            flatten_dither: None,
+            bg_enabled: Some(self.remove_bg),
+            bg_color,
+            bg_border_threshold: self.border_threshold,
+            bg_color_tolerance: Some(self.bg_tolerance),
+            bg_flood_fill: Some(self.flood_fill),
+            output_width,
+            output_height,
+        })
+    }
+
+    /// Resolve into a concrete config through the library's single assembly
+    /// path (pixfix has no config-file layer).
+    fn to_config(
+        &self,
+        original_width: u32,
+        original_height: u32,
+    ) -> Result<PipelineConfig, String> {
+        let options = self.to_options(original_width, original_height)?;
+        resolve_pipeline_config(options, PipelineOptions::default()).map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LospecResult {
@@ -98,8 +182,10 @@ struct ProcessResult {
     width: u32,
     height: u32,
     grid_size: Option<f32>,
+    grid_pitch_y: Option<f32>,
     grid_confidence: Option<f32>,
     unique_colors: usize,
+    low_confidence_blocks: Option<u32>,
     grid_scores: Vec<(f32, f32)>,
     histogram: Vec<ColorEntry>,
 }
@@ -144,90 +230,6 @@ fn build_histogram_entries(img: &RgbaImage, top_n: usize) -> (Vec<ColorEntry>, u
         })
         .collect();
     (entries, unique)
-}
-
-fn parse_downscale_mode(s: &str) -> DownscaleMode {
-    match s {
-        "center-weighted" => DownscaleMode::CenterWeighted,
-        "majority-vote" => DownscaleMode::MajorityVote,
-        "center-pixel" => DownscaleMode::CenterPixel,
-        _ => DownscaleMode::Snap,
-    }
-}
-
-fn build_config(pc: &ProcessConfig, original_width: u32, original_height: u32) -> PipelineConfig {
-    let mut config = PipelineConfig::default();
-
-    // Grid detection
-    if pc.no_grid_detect {
-        config.grid.skip = true;
-    }
-    if let Some(gs) = pc.grid_size {
-        config.grid.override_size = Some(gs);
-    }
-    if let (Some(px), Some(py)) = (pc.grid_phase_x, pc.grid_phase_y) {
-        config.grid.override_phase = Some((px, py));
-    }
-    config.grid.max_candidate = pc.max_grid_candidate;
-
-    config.downscale.mode = parse_downscale_mode(&pc.downscale_mode);
-
-    if let Some(thresh) = pc.aa_threshold {
-        config.aa.skip = false;
-        config.aa.threshold = thresh;
-    } else {
-        config.aa.skip = true;
-    }
-
-    if let Some(ref name) = pc.palette_name {
-        config.quantize.palette_name = Some(name.clone());
-        config.quantize.skip = false;
-    } else if let Some(ref hex_colors) = pc.custom_palette {
-        let mut rgb_colors = Vec::with_capacity(hex_colors.len());
-        for hex in hex_colors {
-            if let Ok(rgb) = parse_hex_color(hex) {
-                rgb_colors.push(rgb);
-            }
-        }
-        if !rgb_colors.is_empty() {
-            config.quantize.custom_palette = Some(rgb_colors);
-            config.quantize.skip = false;
-        }
-    } else if let Some(n) = pc.auto_colors {
-        config.quantize.num_colors = Some(n);
-        config.quantize.skip = false;
-    } else {
-        config.quantize.skip = true;
-    }
-    if pc.no_quantize {
-        config.quantize.skip = true;
-    }
-    // Ensure defaults for k-means
-
-    config.background.enabled = pc.remove_bg;
-    config.background.color_tolerance = pc.bg_tolerance;
-    config.background.flood_fill = pc.flood_fill;
-    if let Some(ref hex) = pc.bg_color {
-        if let Ok(rgb) = parse_hex_color(hex) {
-            config.background.bg_color = Some(rgb);
-        }
-    }
-    if let Some(bt) = pc.border_threshold {
-        config.background.border_threshold = bt;
-    }
-
-    // Output resize: explicit dimensions take priority over scale
-    if pc.output_width.is_some() || pc.output_height.is_some() {
-        config.output_width = pc.output_width;
-        config.output_height = pc.output_height;
-    } else if let Some(scale) = pc.output_scale {
-        if scale > 1 {
-            config.output_width = Some(original_width * scale);
-            config.output_height = Some(original_height * scale);
-        }
-    }
-
-    config
 }
 
 fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
@@ -298,8 +300,13 @@ async fn open_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<I
     let img = io::load_image(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
 
     // Run pipeline with default config
-    let pipeline_state = run_pipeline(img.clone(), &PipelineConfig::default())
-        .map_err(|e| e.to_string())?;
+    let pipeline_input = img.clone();
+    let pipeline_state = tauri::async_runtime::spawn_blocking(move || {
+        run_pipeline(pipeline_input, &PipelineConfig::default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
 
     let processed = pipeline_state.image;
     let (histogram, unique_colors) = build_histogram_entries(&processed, 20);
@@ -308,13 +315,21 @@ async fn open_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<I
         width: img.width(),
         height: img.height(),
         grid_size: pipeline_state.grid.map(|g| g.pitch_x),
+        grid_pitch_y: pipeline_state.grid.map(|g| g.pitch_y),
         grid_confidence: pipeline_state.diagnostics.grid_confidence,
         unique_colors,
+        low_confidence_blocks: pipeline_state
+            .diagnostics
+            .block_vote_shares
+            .as_ref()
+            .map(|m| m.low_confidence_blocks().len() as u32),
         grid_scores: pipeline_state.diagnostics.grid_scores.clone(),
         histogram,
     };
 
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock();
+    // A new image invalidates any in-flight process run.
+    st.generation += 1;
     st.original = Some(img);
     st.processed = Some(processed);
     st.config = PipelineConfig::default();
@@ -326,12 +341,20 @@ async fn open_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<I
 
 #[tauri::command]
 async fn process(pc: ProcessConfig, state: State<'_, Mutex<AppState>>) -> Result<ProcessResult, String> {
-    let st = state.lock().unwrap();
-    let original = st.original.as_ref().ok_or("No image loaded")?.clone();
-    drop(st);
+    let (original, my_gen) = {
+        let mut st = state.lock();
+        let original = st.original.clone().ok_or("No image loaded")?;
+        st.generation += 1;
+        (original, st.generation)
+    };
 
-    let config = build_config(&pc, original.width(), original.height());
-    let pipeline_state = run_pipeline(original, &config).map_err(|e| e.to_string())?;
+    let config = pc.to_config(original.width(), original.height())?;
+    let run_config = config.clone();
+    let pipeline_state =
+        tauri::async_runtime::spawn_blocking(move || run_pipeline(original, &run_config))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
 
     let processed = pipeline_state.image;
     let (histogram, unique_colors) = build_histogram_entries(&processed, 20);
@@ -340,35 +363,47 @@ async fn process(pc: ProcessConfig, state: State<'_, Mutex<AppState>>) -> Result
         width: processed.width(),
         height: processed.height(),
         grid_size: pipeline_state.grid.map(|g| g.pitch_x),
+        grid_pitch_y: pipeline_state.grid.map(|g| g.pitch_y),
         grid_confidence: pipeline_state.diagnostics.grid_confidence,
         unique_colors,
+        low_confidence_blocks: pipeline_state
+            .diagnostics
+            .block_vote_shares
+            .as_ref()
+            .map(|m| m.low_confidence_blocks().len() as u32),
         grid_scores: pipeline_state.diagnostics.grid_scores.clone(),
         histogram,
     };
 
-    let mut st = state.lock().unwrap();
-    st.processed = Some(processed);
-    st.config = config;
-    st.diagnostics = Some(pipeline_state.diagnostics);
-    st.unique_colors = unique_colors;
+    // Store results only if no newer run started while this one executed.
+    let mut st = state.lock();
+    if st.generation == my_gen {
+        st.processed = Some(processed);
+        st.config = config;
+        st.diagnostics = Some(pipeline_state.diagnostics);
+        st.unique_colors = unique_colors;
+    }
 
     Ok(result)
 }
 
 #[tauri::command]
-async fn get_image(which: String, state: State<'_, Mutex<AppState>>) -> Result<Vec<u8>, String> {
-    let st = state.lock().unwrap();
+async fn get_image(
+    which: String,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<tauri::ipc::Response, String> {
+    let st = state.lock();
     let img = match which.as_str() {
         "original" => st.original.as_ref().ok_or("No image loaded")?,
         "processed" => st.processed.as_ref().ok_or("No processed image")?,
         _ => return Err(format!("Unknown image type: {}", which)),
     };
-    encode_png(img)
+    Ok(tauri::ipc::Response::new(encode_png(img)?))
 }
 
 #[tauri::command]
 async fn save_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
-    let st = state.lock().unwrap();
+    let st = state.lock();
     let img = st.processed.as_ref().ok_or("No processed image to save")?;
     io::save_image(img, &PathBuf::from(&path)).map_err(|e| e.to_string())
 }
@@ -415,22 +450,15 @@ fn get_palette_colors(slug: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn load_palette_file(path: String) -> Result<Vec<String>, String> {
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read palette file: {}", e))?;
-    let mut colors = Vec::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') && line.len() < 2 {
-            continue;
-        }
-        if let Ok(rgb) = parse_hex_color(line) {
-            colors.push(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
-        }
-    }
+    let colors = palettes::load_hex_file(std::path::Path::new(&path))
+        .map_err(|e| e.to_string())?;
     if colors.is_empty() {
         return Err("No valid hex colors found in file".to_string());
     }
-    Ok(colors)
+    Ok(colors
+        .iter()
+        .map(|[r, g, b]| format!("#{:02X}{:02X}{:02X}", r, g, b))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -467,53 +495,77 @@ async fn batch_process(
     overwrite: bool,
     app: tauri::AppHandle,
 ) -> Result<BatchSummary, String> {
+    if input_paths.is_empty() {
+        return Err("No input files".to_string());
+    }
+    // A scale multiplier depends on each image's own dimensions, but batch
+    // shares one config across all files.
+    if pc.output_scale.is_some_and(|s| s > 1)
+        && pc.output_width.is_none()
+        && pc.output_height.is_none()
+    {
+        return Err(
+            "Batch can't apply a scale multiplier; set an explicit output width and height instead"
+                .to_string(),
+        );
+    }
+
     let out_dir = PathBuf::from(&output_dir);
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Failed to create output directory: {}", e))?;
 
+    // Scale was rejected above, so the dimensions passed here are never used.
+    let config = pc.to_config(0, 0)?;
+
+    let inputs = ResolvedInputs {
+        // Only used with preserve_dirs, which batch in pixfix doesn't set.
+        base: PathBuf::new(),
+        files: input_paths.iter().map(PathBuf::from).collect(),
+    };
+    let opts = BatchOptions {
+        overwrite,
+        ..BatchOptions::default()
+    };
+
     let total = input_paths.len() as u32;
-    let mut succeeded = 0u32;
-    let mut failed = Vec::new();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let done = AtomicU32::new(0);
+        run_batch(&inputs, &out_dir, &config, &opts, |event| {
+            let filename = match &event {
+                BatchEvent::FileDone { input, .. }
+                | BatchEvent::FileSkipped { input, .. }
+                | BatchEvent::FileFailed { input, .. } => {
+                    input.file_name().map(|n| n.to_string_lossy().into_owned())
+                }
+                _ => None,
+            };
+            if let Some(filename) = filename {
+                let current = done.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = app.emit("batch-progress", BatchProgress { current, total, filename });
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
 
-    for (i, input_path) in input_paths.iter().enumerate() {
-        let path = PathBuf::from(input_path);
-        let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let failed = result
+        .files
+        .iter()
+        .filter(|f| f.status != FileStatus::Ok)
+        .map(|f| BatchFailure {
+            path: f.input.display().to_string(),
+            error: f
+                .error
+                .clone()
+                .unwrap_or_else(|| "unknown error".to_string()),
+        })
+        .collect();
 
-        let _ = app.emit("batch-progress", BatchProgress {
-            current: i as u32 + 1,
-            total,
-            filename: filename.clone(),
-        });
-
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let ext = path.extension().unwrap_or_default().to_string_lossy();
-        let ext = if ext.is_empty() { "png".to_string() } else { ext.to_string() };
-        let out_path = out_dir.join(format!("{}_normalized.{}", stem, ext));
-
-        if out_path.exists() && !overwrite {
-            failed.push(BatchFailure {
-                path: input_path.clone(),
-                error: "Output already exists".to_string(),
-            });
-            continue;
-        }
-
-        match (|| -> Result<(), String> {
-            let image = io::load_image(&path).map_err(|e| format!("Load failed: {}", e))?;
-            let config = build_config(&pc, image.width(), image.height());
-            let state = run_pipeline(image, &config).map_err(|e| format!("Pipeline failed: {}", e))?;
-            io::save_image(&state.image, &out_path).map_err(|e| format!("Save failed: {}", e))?;
-            Ok(())
-        })() {
-            Ok(()) => succeeded += 1,
-            Err(e) => failed.push(BatchFailure {
-                path: input_path.clone(),
-                error: e,
-            }),
-        }
-    }
-
-    Ok(BatchSummary { succeeded, failed })
+    Ok(BatchSummary {
+        succeeded: result.succeeded() as u32,
+        failed,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -542,7 +594,24 @@ struct SheetProcessResult {
     output_height: u32,
 }
 
+fn auto_split_config(
+    separator_threshold: Option<f32>,
+    min_sprite_size: Option<u32>,
+    pad: Option<u32>,
+) -> normalize_pixelart::spritesheet::AutoSplitConfig {
+    normalize_pixelart::spritesheet::AutoSplitConfig {
+        // None: let the library detect transparency or the border color
+        // instead of assuming a white background.
+        bg_color: None,
+        tolerance: 0.10,
+        separator_threshold: separator_threshold.unwrap_or(0.90),
+        min_sprite_size: min_sprite_size.unwrap_or(8),
+        pad: pad.unwrap_or(0),
+    }
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn sheet_preview(
     mode: String,
     tile_width: Option<u32>,
@@ -554,54 +623,51 @@ async fn sheet_preview(
     pad: Option<u32>,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<SheetPreviewResult, String> {
-    let st = state.lock().unwrap();
-    let original = st.original.as_ref().ok_or("No image loaded")?.clone();
-    drop(st);
+    let original = state.lock().original.clone().ok_or("No image loaded")?;
 
-    use normalize_pixelart::spritesheet;
+    tauri::async_runtime::spawn_blocking(move || {
+        use normalize_pixelart::spritesheet;
 
-    match mode.as_str() {
-        "fixed" => {
-            let tw = tile_width.ok_or("tile_width required for fixed mode")?;
-            let th = tile_height.ok_or("tile_height required for fixed mode")?;
-            let sp = spacing.unwrap_or(0);
-            let mg = margin.unwrap_or(0);
-            let tiles = spritesheet::split_sheet(&original, tw, th, sp, mg);
-            let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-            let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
-            Ok(SheetPreviewResult {
-                tile_count: tiles.len() as u32,
-                tile_width: tw,
-                tile_height: th,
-                cols,
-                rows,
-            })
+        match mode.as_str() {
+            "fixed" => {
+                let tw = tile_width.ok_or("tile_width required for fixed mode")?;
+                let th = tile_height.ok_or("tile_height required for fixed mode")?;
+                let sp = spacing.unwrap_or(0);
+                let mg = margin.unwrap_or(0);
+                let tiles = spritesheet::split_sheet(&original, tw, th, sp, mg);
+                let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
+                let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+                Ok(SheetPreviewResult {
+                    tile_count: tiles.len() as u32,
+                    tile_width: tw,
+                    tile_height: th,
+                    cols,
+                    rows,
+                })
+            }
+            "auto" => {
+                let auto_config = auto_split_config(separator_threshold, min_sprite_size, pad);
+                let (tiles, tw, th) = spritesheet::auto_split_sheet(&original, &auto_config)
+                    .map_err(|e| e.to_string())?;
+                let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
+                let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+                Ok(SheetPreviewResult {
+                    tile_count: tiles.len() as u32,
+                    tile_width: tw,
+                    tile_height: th,
+                    cols,
+                    rows,
+                })
+            }
+            _ => Err(format!("Unknown sheet mode: {}", mode)),
         }
-        "auto" => {
-            let auto_config = spritesheet::AutoSplitConfig {
-                bg_color: Some([255, 255, 255]),
-                tolerance: 0.10,
-                separator_threshold: separator_threshold.unwrap_or(0.90),
-                min_sprite_size: min_sprite_size.unwrap_or(8),
-                pad: pad.unwrap_or(0),
-            };
-            let (tiles, tw, th) = spritesheet::auto_split_sheet(&original, &auto_config)
-                .map_err(|e| e.to_string())?;
-            let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-            let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
-            Ok(SheetPreviewResult {
-                tile_count: tiles.len() as u32,
-                tile_width: tw,
-                tile_height: th,
-                cols,
-                rows,
-            })
-        }
-        _ => Err(format!("Unknown sheet mode: {}", mode)),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn sheet_process(
     mode: String,
     tile_width: Option<u32>,
@@ -615,83 +681,73 @@ async fn sheet_process(
     pc: ProcessConfig,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<SheetProcessResult, String> {
-    let st = state.lock().unwrap();
-    let original = st.original.as_ref().ok_or("No image loaded")?.clone();
-    drop(st);
-
-    use normalize_pixelart::spritesheet;
+    let original = state.lock().original.clone().ok_or("No image loaded")?;
 
     let skip_pipeline = no_normalize.unwrap_or(false);
-    let config = build_config(&pc, original.width(), original.height());
+    let config = pc.to_config(original.width(), original.height())?;
 
-    match mode.as_str() {
-        "fixed" => {
-            let tw = tile_width.ok_or("tile_width required for fixed mode")?;
-            let th = tile_height.ok_or("tile_height required for fixed mode")?;
-            let sp = spacing.unwrap_or(0);
-            let mg = margin.unwrap_or(0);
+    let (result, tiles, actual_tw, actual_th) = tauri::async_runtime::spawn_blocking(move || {
+        use normalize_pixelart::spritesheet;
 
-            let (result, processed_tiles, actual_tw, actual_th) = if skip_pipeline {
-                let tiles = spritesheet::split_sheet(&original, tw, th, sp, mg);
-                let sheet = spritesheet::assemble_sheet(&tiles, tw, th, sp, mg);
-                (sheet, tiles, tw, th)
-            } else {
-                spritesheet::process_sheet(&original, tw, th, sp, mg, &config)
-                    .map_err(|e| e.to_string())?
-            };
+        match mode.as_str() {
+            "fixed" => {
+                let tw = tile_width.ok_or("tile_width required for fixed mode")?;
+                let th = tile_height.ok_or("tile_height required for fixed mode")?;
+                let sp = spacing.unwrap_or(0);
+                let mg = margin.unwrap_or(0);
 
-            let out_w = result.width();
-            let out_h = result.height();
-            let cols = if processed_tiles.is_empty() { 0 } else { processed_tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-            let rows = if processed_tiles.is_empty() { 0 } else { processed_tiles.iter().map(|t| t.row).max().unwrap() + 1 };
-            let tile_count = processed_tiles.len() as u32;
-
-            let sheet_tiles: Vec<(u32, u32, RgbaImage)> = processed_tiles
-                .into_iter()
-                .map(|t| (t.col, t.row, t.image))
-                .collect();
-
-            let mut st = state.lock().unwrap();
-            st.processed = Some(result);
-            st.sheet_tiles = Some(sheet_tiles);
-
-            Ok(SheetProcessResult { tile_count, tile_width: actual_tw, tile_height: actual_th, cols, rows, output_width: out_w, output_height: out_h })
+                if skip_pipeline {
+                    let tiles = spritesheet::split_sheet(&original, tw, th, sp, mg);
+                    let sheet = spritesheet::assemble_sheet(&tiles, tw, th, sp, mg);
+                    Ok((sheet, tiles, tw, th))
+                } else {
+                    spritesheet::process_sheet(&original, tw, th, sp, mg, &config)
+                        .map_err(|e| e.to_string())
+                }
+            }
+            "auto" => {
+                let auto_config = auto_split_config(separator_threshold, min_sprite_size, pad);
+                let pipeline_ref = if skip_pipeline { None } else { Some(&config) };
+                spritesheet::process_sheet_auto(&original, &auto_config, pipeline_ref)
+                    .map_err(|e| e.to_string())
+            }
+            _ => Err(format!("Unknown sheet mode: {}", mode)),
         }
-        "auto" => {
-            let auto_config = spritesheet::AutoSplitConfig {
-                bg_color: Some([255, 255, 255]),
-                tolerance: 0.10,
-                separator_threshold: separator_threshold.unwrap_or(0.90),
-                min_sprite_size: min_sprite_size.unwrap_or(8),
-                pad: pad.unwrap_or(0),
-            };
-            let pipeline_ref = if skip_pipeline { None } else { Some(&config) };
-            let (result, tiles, tw, th) = spritesheet::process_sheet_auto(&original, &auto_config, pipeline_ref)
-                .map_err(|e| e.to_string())?;
-            let out_w = result.width();
-            let out_h = result.height();
-            let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-            let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
-            let tile_count = tiles.len() as u32;
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-            let sheet_tiles: Vec<(u32, u32, RgbaImage)> = tiles
-                .into_iter()
-                .map(|t| (t.col, t.row, t.image))
-                .collect();
+    let out_w = result.width();
+    let out_h = result.height();
+    let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
+    let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+    let tile_count = tiles.len() as u32;
 
-            let mut st = state.lock().unwrap();
-            st.processed = Some(result);
-            st.sheet_tiles = Some(sheet_tiles);
+    let sheet_tiles: Vec<(u32, u32, RgbaImage)> = tiles
+        .into_iter()
+        .map(|t| (t.col, t.row, t.image))
+        .collect();
 
-            Ok(SheetProcessResult { tile_count, tile_width: tw, tile_height: th, cols, rows, output_width: out_w, output_height: out_h })
-        }
-        _ => Err(format!("Unknown sheet mode: {}", mode)),
-    }
+    let mut st = state.lock();
+    // Sheet results supersede any in-flight single-image process run.
+    st.generation += 1;
+    st.processed = Some(result);
+    st.sheet_tiles = Some(sheet_tiles);
+
+    Ok(SheetProcessResult {
+        tile_count,
+        tile_width: actual_tw,
+        tile_height: actual_th,
+        cols,
+        rows,
+        output_width: out_w,
+        output_height: out_h,
+    })
 }
 
 #[tauri::command]
 async fn sheet_save_tiles(output_dir: String, state: State<'_, Mutex<AppState>>) -> Result<u32, String> {
-    let st = state.lock().unwrap();
+    let st = state.lock();
     let tiles = st.sheet_tiles.as_ref().ok_or("No sheet tiles available")?;
 
     let out_dir = PathBuf::from(&output_dir);
@@ -713,16 +769,15 @@ async fn sheet_generate_gif(
     row: Option<u32>,
     fps: u32,
     state: State<'_, Mutex<AppState>>,
-) -> Result<String, String> {
-    let st = state.lock().unwrap();
+) -> Result<tauri::ipc::Response, String> {
+    let st = state.lock();
     let tiles = st
         .sheet_tiles
         .as_ref()
         .ok_or("No sheet tiles available. Process a sheet first.")?;
 
     let gif_bytes = build_gif_bytes(tiles, &mode, row, fps)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&gif_bytes);
-    Ok(format!("data:image/gif;base64,{}", b64))
+    Ok(tauri::ipc::Response::new(gif_bytes))
 }
 
 #[tauri::command]
@@ -733,7 +788,7 @@ async fn sheet_export_gif(
     fps: u32,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<(), String> {
-    let st = state.lock().unwrap();
+    let st = state.lock();
     let tiles = st
         .sheet_tiles
         .as_ref()

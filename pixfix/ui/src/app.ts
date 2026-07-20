@@ -44,8 +44,10 @@ interface ImageInfo {
   width: number;
   height: number;
   gridSize: number | null;
+  gridPitchY: number | null;
   gridConfidence: number | null;
   uniqueColors: number;
+  lowConfidenceBlocks: number | null;
   gridScores: [number, number][];
   histogram: ColorEntry[];
 }
@@ -54,8 +56,10 @@ interface ProcessResult {
   width: number;
   height: number;
   gridSize: number | null;
+  gridPitchY: number | null;
   gridConfidence: number | null;
   uniqueColors: number;
+  lowConfidenceBlocks: number | null;
   gridScores: [number, number][];
   histogram: ColorEntry[];
 }
@@ -1038,6 +1042,12 @@ function commitEdit(key: string, rawValue: string): void {
 // Diagnostics rendering
 // ---------------------------------------------------------------------------
 
+// Grid pitches can be fractional (e.g. 10.667 for a 48-cell sprite at 512px)
+function fmtGrid(v: number | null | undefined): string {
+  if (v == null) return 'none';
+  return Number.isInteger(v) ? String(v) : v.toFixed(3);
+}
+
 function renderDiagnostics(): void {
   const info = state.imageInfo;
   if (!info) {
@@ -1049,9 +1059,16 @@ function renderDiagnostics(): void {
     return;
   }
 
+  let sizeStr = fmtGrid(info.gridSize);
+  if (info.gridSize != null && info.gridPitchY != null && info.gridPitchY !== info.gridSize) {
+    sizeStr = `${fmtGrid(info.gridSize)} × ${fmtGrid(info.gridPitchY)}`;
+  }
   let gridHtml = '';
-  gridHtml += `<div class="diag-item"><span class="label">Detected size</span><span class="value">${info.gridSize ?? 'none'}</span></div>`;
+  gridHtml += `<div class="diag-item"><span class="label">Detected size</span><span class="value">${sizeStr}</span></div>`;
   gridHtml += `<div class="diag-item"><span class="label">Confidence</span><span class="value">${info.gridConfidence != null ? (info.gridConfidence * 100).toFixed(1) + '%' : 'n/a'}</span></div>`;
+  if (info.lowConfidenceBlocks != null) {
+    gridHtml += `<div class="diag-item"><span class="label">Low-confidence blocks</span><span class="value">${info.lowConfidenceBlocks}</span></div>`;
+  }
   document.getElementById('diag-grid-info')!.innerHTML = gridHtml;
 
   let barsHtml = '';
@@ -1094,9 +1111,9 @@ function renderDiagnostics(): void {
 // ---------------------------------------------------------------------------
 
 async function loadImageBlob(which: string): Promise<string> {
-  const bytes = await invoke<number[]>('get_image', { which });
-  const arr = new Uint8Array(bytes);
-  const blob = new Blob([arr], { type: 'image/png' });
+  // get_image returns raw IPC bytes, which invoke resolves to an ArrayBuffer
+  const buf = await invoke<ArrayBuffer>('get_image', { which });
+  const blob = new Blob([buf], { type: 'image/png' });
   return URL.createObjectURL(blob);
 }
 
@@ -1140,7 +1157,7 @@ async function openImage(path: string): Promise<void> {
 
     renderSettings();
     renderDiagnostics();
-    setStatus(`Loaded \u2014 ${info.width}\u00d7${info.height}, grid=${info.gridSize ?? 'none'}, ${info.uniqueColors} colors`, 'success');
+    setStatus(`Loaded \u2014 ${info.width}\u00d7${info.height}, grid=${fmtGrid(info.gridSize)}, ${info.uniqueColors} colors`, 'success');
   } catch (e) {
     hideWelcomeLoading();
     setStatus('Error: ' + e, 'error');
@@ -1774,16 +1791,18 @@ async function gifPreviewAction(): Promise<void> {
   if (state.gifGenerating) return;
   readGifConfig();
   state.gifGenerating = true;
+  if (state.gifPreviewUrl) URL.revokeObjectURL(state.gifPreviewUrl);
   state.gifPreviewUrl = null;
   renderSheet();
   setStatus('Generating GIF preview...', 'processing');
   try {
-    const dataUrl = await invoke<string>('sheet_generate_gif', {
+    // sheet_generate_gif returns raw IPC bytes (an ArrayBuffer)
+    const buf = await invoke<ArrayBuffer>('sheet_generate_gif', {
       mode: state.gifMode,
       row: state.gifMode === 'row' ? state.gifRow : null,
       fps: state.gifFps,
     });
-    state.gifPreviewUrl = dataUrl;
+    state.gifPreviewUrl = URL.createObjectURL(new Blob([buf], { type: 'image/gif' }));
     setStatus('GIF preview generated', 'success');
   } catch (e) {
     setStatus('GIF error: ' + e, 'error');

@@ -15,4 +15,4 @@ tauri-plugin-dialog = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 image = { workspace = true, features = ["gif"] }
-base64 = "0.22"
+parking_lot = "0.12"
