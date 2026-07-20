@@ -209,7 +209,7 @@ impl PipelineFlags {
         } else if let Some(slug) = self.lospec_slug() {
             #[cfg(feature = "lospec")]
             {
-                let pal = crate::color::lospec::fetch_lospec_palette(slug)?;
+                let pal = crate::color::lospec::fetch_lospec_palette(slug, false)?;
                 Some(PaletteSource::Custom {
                     colors: pal.colors,
                     label: Some(format!("lospec:{}", pal.slug)),
@@ -488,6 +488,10 @@ pub struct PaletteFetchArgs {
     /// Overwrite the output file if it exists
     #[arg(long)]
     pub overwrite: bool,
+
+    /// Bypass the local cache and re-fetch from Lospec
+    #[arg(long)]
+    pub refresh: bool,
 }
 
 #[derive(Parser, Debug)]

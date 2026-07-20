@@ -387,7 +387,7 @@ fn list_palettes() -> Vec<PaletteInfo> {
 
 #[tauri::command]
 async fn fetch_lospec(slug: String) -> Result<LospecResult, String> {
-    let palette = lospec::fetch_lospec_palette(&slug).map_err(|e| e.to_string())?;
+    let palette = lospec::fetch_lospec_palette(&slug, false).map_err(|e| e.to_string())?;
     Ok(LospecResult {
         name: palette.name,
         slug: palette.slug,

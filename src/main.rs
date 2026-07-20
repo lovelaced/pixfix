@@ -652,7 +652,7 @@ fn run_palette_fetch(
     use normalize_pixelart::color::lospec;
 
     reporter.info(format_args!("Fetching palette '{}' from Lospec...", args.slug));
-    let pal = lospec::fetch_lospec_palette(&args.slug)?;
+    let pal = lospec::fetch_lospec_palette(&args.slug, args.refresh)?;
 
     reporter.info(format_args!("{} ({} colors)", pal.name, pal.colors.len()));
     if reporter.is_json() {
