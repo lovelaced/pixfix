@@ -4,7 +4,7 @@ use palette::Oklab;
 use rayon::prelude::*;
 use tracing::info;
 
-use crate::color::oklab::{oklab_distance, rgba_to_oklab};
+use crate::color::oklab::{is_between_oklab, oklab_distance, rgba_to_oklab};
 use crate::pipeline::PipelineState;
 
 /// Configuration for anti-aliasing removal.
@@ -186,66 +186,12 @@ fn top_two_neighbors(
     (colors[first_idx].0, colors[second_idx].0, n_unique)
 }
 
-/// Check if a point lies between two colors in OKLAB space.
-///
-/// Uses the triangle inequality: if dist(c1, p) + dist(p, c2) ≈ dist(c1, c2),
-/// then p is roughly on the line segment between c1 and c2.
-fn is_between_oklab(p: Oklab, c1: Oklab, c2: Oklab, threshold: f32) -> bool {
-    let d_c1_c2 = oklab_distance(c1, c2);
-
-    // Colors must be sufficiently different for AA to be meaningful
-    if d_c1_c2 < 0.02 {
-        return false;
-    }
-
-    let d_c1_p = oklab_distance(c1, p);
-    let d_p_c2 = oklab_distance(p, c2);
-
-    // Triangle inequality deviation
-    let deviation = (d_c1_p + d_p_c2) / d_c1_c2 - 1.0;
-
-    // Must not be too close to either endpoint
-    let ratio = d_c1_p / d_c1_c2;
-    let away_from_endpoints = ratio > 0.1 && ratio < 0.9;
-
-    let max_deviation = threshold * 0.3;
-    deviation < max_deviation && away_from_endpoints
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::image_util::neighbors::neighbor_colors;
     use crate::pipeline::PipelineState;
     use image::RgbaImage;
-
-    #[test]
-    fn test_is_between_exact_midpoint() {
-        let red = Rgba([255, 0, 0, 255]);
-        let blue = Rgba([0, 0, 255, 255]);
-        let blend = Rgba([127, 0, 127, 255]);
-        let p = rgba_to_oklab(blend);
-        let c1 = rgba_to_oklab(red);
-        let c2 = rgba_to_oklab(blue);
-        assert!(is_between_oklab(p, c1, c2, 0.5));
-    }
-
-    #[test]
-    fn test_is_not_between_same_color() {
-        let red = Rgba([255, 0, 0, 255]);
-        let p = rgba_to_oklab(red);
-        assert!(!is_between_oklab(p, p, p, 0.5));
-    }
-
-    #[test]
-    fn test_is_not_between_endpoint() {
-        let red = Rgba([255, 0, 0, 255]);
-        let blue = Rgba([0, 0, 255, 255]);
-        let p = rgba_to_oklab(red);
-        let c1 = rgba_to_oklab(red);
-        let c2 = rgba_to_oklab(blue);
-        assert!(!is_between_oklab(p, c1, c2, 0.5));
-    }
 
     #[test]
     fn test_aa_removal_snaps_blend_pixels() {

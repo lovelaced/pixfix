@@ -25,6 +25,48 @@ pub fn oklab_distance(a: Oklab, b: Oklab) -> f32 {
     oklab_distance_sq(a, b).sqrt()
 }
 
+/// hyAB distance: `|ΔL| + sqrt(Δa² + Δb²)`.
+///
+/// For large color differences (the sparse-palette snapping regime) the
+/// city-block lightness term tracks perception better than plain Euclidean,
+/// which lets chroma distance swamp a big lightness error — the classic
+/// failure is dark saturated blue snapping to black instead of navy.
+/// Parameter-free, unlike an L-weighted Euclidean.
+pub fn oklab_hyab(a: Oklab, b: Oklab) -> f32 {
+    let dl = (a.l - b.l).abs();
+    let da = a.a - b.a;
+    let db = a.b - b.b;
+    dl + (da * da + db * db).sqrt()
+}
+
+/// Check if a color lies between two others in OKLAB space (an
+/// interpolation artifact such as an AA blend or a background fringe).
+///
+/// Uses the triangle inequality: if dist(c1, p) + dist(p, c2) ≈ dist(c1, c2),
+/// then p is roughly on the line segment between c1 and c2. `threshold` is
+/// the sensitivity in [0, 1]; higher admits more deviation.
+pub fn is_between_oklab(p: Oklab, c1: Oklab, c2: Oklab, threshold: f32) -> bool {
+    let d_c1_c2 = oklab_distance(c1, c2);
+
+    // Colors must be sufficiently different for interpolation to be meaningful
+    if d_c1_c2 < 0.02 {
+        return false;
+    }
+
+    let d_c1_p = oklab_distance(c1, p);
+    let d_p_c2 = oklab_distance(p, c2);
+
+    // Triangle inequality deviation
+    let deviation = (d_c1_p + d_p_c2) / d_c1_c2 - 1.0;
+
+    // Must not be too close to either endpoint
+    let ratio = d_c1_p / d_c1_c2;
+    let away_from_endpoints = ratio > 0.1 && ratio < 0.9;
+
+    let max_deviation = threshold * 0.3;
+    deviation < max_deviation && away_from_endpoints
+}
+
 /// Compute the mean Oklab color from a slice of Oklab values.
 pub fn oklab_mean(colors: &[Oklab]) -> Oklab {
     if colors.is_empty() {
@@ -96,5 +138,41 @@ mod tests {
         let colors = vec![c; 10];
         let mean = oklab_mean(&colors);
         assert!(oklab_variance(&colors, mean) < 1e-6);
+    }
+
+    #[test]
+    fn test_hyab_symmetry_and_zero() {
+        let a = rgba_to_oklab(Rgba([200, 30, 40, 255]));
+        let b = rgba_to_oklab(Rgba([20, 60, 220, 255]));
+        assert!(oklab_hyab(a, a) < 1e-6);
+        assert!((oklab_hyab(a, b) - oklab_hyab(b, a)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_hyab_equals_dl_when_chroma_matches() {
+        let a = Oklab::new(0.3, 0.1, -0.05);
+        let b = Oklab::new(0.8, 0.1, -0.05);
+        assert!((oklab_hyab(a, b) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_is_between_exact_midpoint() {
+        let red = rgba_to_oklab(Rgba([255, 0, 0, 255]));
+        let blue = rgba_to_oklab(Rgba([0, 0, 255, 255]));
+        let blend = rgba_to_oklab(Rgba([127, 0, 127, 255]));
+        assert!(is_between_oklab(blend, red, blue, 0.5));
+    }
+
+    #[test]
+    fn test_is_not_between_same_color() {
+        let red = rgba_to_oklab(Rgba([255, 0, 0, 255]));
+        assert!(!is_between_oklab(red, red, red, 0.5));
+    }
+
+    #[test]
+    fn test_is_not_between_endpoint() {
+        let red = rgba_to_oklab(Rgba([255, 0, 0, 255]));
+        let blue = rgba_to_oklab(Rgba([0, 0, 255, 255]));
+        assert!(!is_between_oklab(red, red, blue, 0.5));
     }
 }
