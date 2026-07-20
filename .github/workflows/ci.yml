@@ -27,6 +27,28 @@ jobs:
       - run: cargo clippy -p normalize-pixelart --all-targets --features tui -- -D warnings
       - run: cargo test --locked --features tui
 
+  # ── Coverage ──────────────────────────────────────────────────────────
+  # cargo-llvm-cov over the CLI crate (pixfix needs a GUI stack and has no
+  # tests). Upload failures don't fail CI — coverage is a signal, not a gate.
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+      - run: cargo llvm-cov -p normalize-pixelart --features tui --locked --lcov --output-path lcov.info
+      - uses: codecov/codecov-action@v5
+        with:
+          files: lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
   # ── pixfix compile check ──────────────────────────────────────────────
   # The desktop app is a workspace member the root test job never builds;
   # without this, PRs cannot catch pixfix breakage.

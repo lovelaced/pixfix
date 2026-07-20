@@ -13,10 +13,11 @@
 Snap to grid. Remove AA fuzz. Reduce to a palette. Remove backgrounds.
 
 [![CI](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml/badge.svg)](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/lovelaced/normalize-pixelart/branch/master/graph/badge.svg)](https://codecov.io/gh/lovelaced/normalize-pixelart)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/lovelaced/normalize-pixelart?include_prereleases&label=release)](https://github.com/lovelaced/normalize-pixelart/releases)
 
-[Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
+[Docs](https://lovelaced.github.io/normalize-pixelart/) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
 
 </div>
 
@@ -143,6 +144,12 @@ normalize-pixelart process input.png output.png --grid-size 4 --palette pico-8
 
 # Remove background
 normalize-pixelart process input.png output.png --grid-size 4 --remove-bg
+
+# Chroma key: make a color transparent everywhere (green-screen style)
+normalize-pixelart process input.png output.png --chroma-key 00FF00
+
+# Inspect without writing anything
+normalize-pixelart analyze input.png --json
 
 # Batch process a folder
 normalize-pixelart batch sprites/ output/ --grid-size 4 --palette sweetie-16
@@ -292,6 +299,8 @@ cluster's most representative real color, never invented averages.
 | `--bg-threshold <0-1>` | Border detection threshold (default: 0.4) |
 | `--bg-tolerance <N>` | Color tolerance in OKLAB (default: 0.05) |
 | `--no-flood-fill` | Global replacement instead of flood-fill |
+| `--chroma-key <HEX>` | Green-screen removal: this color becomes transparent everywhere, interior regions included; repeat for multiple keys, combinable with `--remove-bg` |
+| `--chroma-tolerance <N>` | Chroma key match tolerance in OKLAB (default: 0.05) |
 
 **Output**
 
@@ -395,6 +404,10 @@ document on stdout (stable schema, fields always present); logs and progress
 stay on stderr, as NDJSON events in JSON mode. `--quiet` silences everything
 except errors. Results are deterministic: the same input and `--seed`
 produce identical bytes.
+
+For language models there's a plain-text version of the whole manual:
+[llms.txt](https://lovelaced.github.io/normalize-pixelart/llms.txt) and
+[llms-full.txt](https://lovelaced.github.io/normalize-pixelart/llms-full.txt).
 
 ```bash
 normalize-pixelart analyze sprite.png --json | jq .grid.pitch_x
