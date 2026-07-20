@@ -132,6 +132,15 @@ pub struct PipelineFlags {
     #[arg(long)]
     pub no_quantize: bool,
 
+    /// RNG seed for palette extraction (same input + seed = identical output)
+    #[arg(long)]
+    pub seed: Option<u64>,
+
+    /// Disable dither preservation: no pair detection, no centroid pinning,
+    /// no AA dither guard — quantization may flatten dithered shading
+    #[arg(long)]
+    pub flatten_dither: bool,
+
     // --- Background Removal ---
     /// Enable background detection and removal
     #[arg(long, overrides_with = "no_remove_bg")]
@@ -209,6 +218,8 @@ impl PipelineFlags {
             aa_passes: self.aa_passes,
             palette,
             no_quantize: self.no_quantize.then_some(true),
+            seed: self.seed,
+            flatten_dither: self.flatten_dither.then_some(true),
             bg_enabled: self.bg_enabled(),
             bg_color: self.bg_color,
             bg_border_threshold: self.bg_threshold,

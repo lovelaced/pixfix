@@ -63,6 +63,9 @@ pub struct PipelineOptions {
     // Quantization
     pub palette: Option<PaletteSource>,
     pub no_quantize: Option<bool>,
+    pub seed: Option<u64>,
+    // Dithering
+    pub flatten_dither: Option<bool>,
     // Background removal
     pub bg_enabled: Option<bool>,
     pub bg_color: Option<[u8; 3]>,
@@ -90,6 +93,8 @@ impl PipelineOptions {
             aa_passes: self.aa_passes.or(lower.aa_passes),
             palette: self.palette.or(lower.palette),
             no_quantize: self.no_quantize.or(lower.no_quantize),
+            seed: self.seed.or(lower.seed),
+            flatten_dither: self.flatten_dither.or(lower.flatten_dither),
             bg_enabled: self.bg_enabled.or(lower.bg_enabled),
             bg_color: self.bg_color.or(lower.bg_color),
             bg_border_threshold: self.bg_border_threshold.or(lower.bg_border_threshold),
@@ -151,6 +156,7 @@ impl PipelineOptions {
             None => (None, None, None),
         };
 
+        let flatten_dither = self.flatten_dither.unwrap_or(false);
         Ok(PipelineConfig {
             grid: GridDetectConfig {
                 override_size: self.grid_size,
@@ -163,7 +169,7 @@ impl PipelineOptions {
             aa: AaRemovalConfig {
                 threshold: self.aa_threshold.unwrap_or(0.5),
                 max_passes: self.aa_passes.unwrap_or(3),
-                protect_dither: true,
+                protect_dither: !flatten_dither,
                 // AA is opt-in: enabled only when a threshold was specified
                 // somewhere, unless explicitly skipped.
                 skip: self.aa_skip.unwrap_or(self.aa_threshold.is_none()),
@@ -172,7 +178,12 @@ impl PipelineOptions {
                 num_colors,
                 palette_name,
                 custom_palette,
+                seed: self.seed.unwrap_or(0),
                 skip: self.no_quantize.unwrap_or(false),
+                ..Default::default()
+            },
+            dither: crate::pipeline::DitherConfig {
+                enabled: !flatten_dither,
                 ..Default::default()
             },
             background: BackgroundConfig {
@@ -244,6 +255,8 @@ impl crate::config::ConfigFile {
             aa_passes: None,
             palette,
             no_quantize: self.quantize.skip,
+            seed: None,
+            flatten_dither: None,
             bg_enabled: self.background.enabled,
             bg_color,
             bg_border_threshold: self.background.border_threshold,

@@ -1,5 +1,6 @@
 pub mod aa_removal;
 pub mod background;
+pub mod dither;
 pub mod downscale;
 pub mod grid;
 pub mod grid_detect;
@@ -12,6 +13,7 @@ use tracing::info;
 
 pub use aa_removal::AaRemovalConfig;
 pub use background::{BackgroundConfig, detect_border_color, is_bg_pixel};
+pub use dither::{DitherConfig, DitherPair};
 pub use downscale::{DownscaleConfig, DownscaleMode};
 pub use grid::Grid;
 pub use options::{resolve_pipeline_config, PaletteSource, PipelineOptions};
@@ -84,6 +86,7 @@ pub struct PipelineConfig {
     pub quantize: QuantizeConfig,
     pub background: BackgroundConfig,
     pub downscale: DownscaleConfig,
+    pub dither: DitherConfig,
     /// Explicit output width. If None, preserves input width.
     pub output_width: Option<u32>,
     /// Explicit output height. If None, preserves input height.
@@ -112,6 +115,8 @@ pub struct PipelineDiagnostics {
     pub detected_bg: Option<[u8; 3]>,
     pub bg_coverage: Option<f32>,
     pub bg_pixels_removed: Option<u64>,
+    /// Detected dither pairs: (color a, color b, alternating block count).
+    pub dither_pairs: Vec<([u8; 3], [u8; 3], u32)>,
 }
 
 /// State carried through the pipeline stages.
@@ -126,6 +131,9 @@ pub struct PipelineState {
     /// Background mask (true = background), always sized to the CURRENT
     /// `image` resolution. Built before grid normalization, applied after.
     pub bg_mask: Option<Vec<bool>>,
+    /// Dither pairs detected post-normalization; pinned during
+    /// quantization so the pattern survives.
+    pub dither_pairs: Vec<DitherPair>,
     /// Diagnostic info for reporting / TUI display.
     pub diagnostics: PipelineDiagnostics,
 }
@@ -140,6 +148,7 @@ impl PipelineState {
             original_height: h,
             grid: None,
             bg_mask: None,
+            dither_pairs: Vec::new(),
             diagnostics: PipelineDiagnostics::default(),
         }
     }
@@ -194,7 +203,23 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
         info!(removed, "Background removal complete");
     }
 
-    // Stage 6: Color quantization (after background removal so background
+    // Stage 6: Dither detection on the logical block grid — the pairs feed
+    // quantization as pinned centroids so the pattern can't be flattened.
+    if config.dither.enabled && !config.quantize.skip {
+        let grid_for_dither = if used_snap_mode { state.grid } else { None };
+        state.dither_pairs =
+            dither::detect_dither_pairs(&state.image, grid_for_dither.as_ref(), &config.dither);
+        if !state.dither_pairs.is_empty() {
+            info!(pairs = state.dither_pairs.len(), "Detected dither pairs");
+        }
+        state.diagnostics.dither_pairs = state
+            .dither_pairs
+            .iter()
+            .map(|p| (p.a_rgb, p.b_rgb, p.alternating))
+            .collect();
+    }
+
+    // Stage 7: Color quantization (after background removal so background
     // colors never consume palette slots)
     if !config.quantize.skip {
         quantize::quantize_colors(&mut state, &config.quantize)?;

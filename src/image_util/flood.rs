@@ -17,7 +17,7 @@ pub fn flood_fill_from_border(
     }
 
     let mut queue = VecDeque::new();
-    let mut seed = |x: u32, y: u32, mask: &mut Vec<bool>, queue: &mut VecDeque<(u32, u32)>| {
+    let seed = |x: u32, y: u32, mask: &mut Vec<bool>, queue: &mut VecDeque<(u32, u32)>| {
         let idx = (y * width + x) as usize;
         if !mask[idx] && is_fill(x, y) {
             mask[idx] = true;
