@@ -13,6 +13,7 @@ pub enum OutputFormat {
     Png,
     Webp,
     Bmp,
+    Gif,
 }
 
 impl OutputFormat {
@@ -21,6 +22,7 @@ impl OutputFormat {
             OutputFormat::Png => "png",
             OutputFormat::Webp => "webp",
             OutputFormat::Bmp => "bmp",
+            OutputFormat::Gif => "gif",
         }
     }
 
@@ -29,6 +31,7 @@ impl OutputFormat {
             OutputFormat::Png => image::ImageFormat::Png,
             OutputFormat::Webp => image::ImageFormat::WebP,
             OutputFormat::Bmp => image::ImageFormat::Bmp,
+            OutputFormat::Gif => image::ImageFormat::Gif,
         }
     }
 }
@@ -42,9 +45,9 @@ pub fn load_image(path: &Path) -> Result<RgbaImage> {
     Ok(img.to_rgba8())
 }
 
-/// Load an image from stdin (the `-` input convention).
+/// Read raw bytes from stdin (the `-` input convention).
 #[cfg(feature = "cli")]
-pub fn load_image_stdin() -> Result<RgbaImage> {
+pub fn read_stdin_bytes() -> Result<Vec<u8>> {
     use std::io::Read;
 
     let mut bytes = Vec::new();
@@ -54,6 +57,13 @@ pub fn load_image_stdin() -> Result<RgbaImage> {
             path: "<stdin>".into(),
             source,
         })?;
+    Ok(bytes)
+}
+
+/// Load an image from stdin (the `-` input convention).
+#[cfg(feature = "cli")]
+pub fn load_image_stdin() -> Result<RgbaImage> {
+    let bytes = read_stdin_bytes()?;
     let img = image::load_from_memory(&bytes).map_err(|source| NormalizeError::ImageLoad {
         path: "<stdin>".into(),
         source,
@@ -78,8 +88,6 @@ pub fn encode_image(image: &RgbaImage, format: OutputFormat) -> Result<Vec<u8>> 
 /// partial or zero-byte file behind.
 #[cfg(feature = "cli")]
 pub fn save_image_atomic(image: &RgbaImage, path: &Path, format: OutputFormat) -> Result<()> {
-    use std::io::Write;
-
     let bytes = encode_image(image, format).map_err(|e| match e {
         NormalizeError::Encode { source, .. } => NormalizeError::Encode {
             path: path.to_path_buf(),
@@ -87,6 +95,15 @@ pub fn save_image_atomic(image: &RgbaImage, path: &Path, format: OutputFormat) -
         },
         other => other,
     })?;
+    save_bytes_atomic(&bytes, path)
+}
+
+/// Write already-encoded bytes atomically (temp file + rename), same
+/// no-partial-file guarantee as [`save_image_atomic`]. Used for animated
+/// GIF output, where encoding happens up front.
+#[cfg(feature = "cli")]
+pub fn save_bytes_atomic(bytes: &[u8], path: &Path) -> Result<()> {
+    use std::io::Write;
 
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
     let mut tmp =
@@ -96,7 +113,7 @@ pub fn save_image_atomic(image: &RgbaImage, path: &Path, format: OutputFormat) -
                 source,
             }
         })?;
-    tmp.write_all(&bytes).map_err(|source| NormalizeError::Io {
+    tmp.write_all(bytes).map_err(|source| NormalizeError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -119,11 +136,17 @@ pub fn save_image(image: &RgbaImage, path: &Path) -> Result<()> {
 /// Write an encoded image to stdout (the `-` output convention).
 #[cfg(feature = "cli")]
 pub fn write_image_stdout(image: &RgbaImage, format: OutputFormat) -> Result<()> {
+    let bytes = encode_image(image, format)?;
+    write_bytes_stdout(&bytes)
+}
+
+/// Write already-encoded bytes to stdout (the `-` output convention).
+#[cfg(feature = "cli")]
+pub fn write_bytes_stdout(bytes: &[u8]) -> Result<()> {
     use std::io::Write;
 
-    let bytes = encode_image(image, format)?;
     std::io::stdout()
-        .write_all(&bytes)
+        .write_all(bytes)
         .map_err(|source| NormalizeError::Io {
             path: "<stdout>".into(),
             source,
@@ -151,7 +174,12 @@ mod tests {
     #[test]
     fn test_encode_roundtrip_all_formats() {
         let img = RgbaImage::from_pixel(3, 2, Rgba([10, 200, 30, 255]));
-        for format in [OutputFormat::Png, OutputFormat::Webp, OutputFormat::Bmp] {
+        for format in [
+            OutputFormat::Png,
+            OutputFormat::Webp,
+            OutputFormat::Bmp,
+            OutputFormat::Gif,
+        ] {
             let bytes = encode_image(&img, format).unwrap();
             let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
             assert_eq!(back, img, "roundtrip failed for {:?}", format);

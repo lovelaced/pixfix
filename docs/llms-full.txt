@@ -39,6 +39,13 @@ pixfix process <INPUT> [OUTPUT] [flags]
   (extension always comes from --output-format, default png — never from
   the input). INPUT "-" reads stdin; OUTPUT "-" writes PNG to stdout
   (not combinable with --json).
+  Animated GIFs (frame count > 1) are normalized as one animation: the
+  grid is detected once on the first frame, the background color is
+  resolved once, and one palette is extracted from all frames together,
+  so nothing flickers between frames. Per-frame timing is preserved and
+  the output is always an animated GIF (derived name
+  <stem>_normalized.gif; --output-format may only be gif or left unset,
+  anything else exits 2). Static GIFs take the single-image path.
 
 pixfix analyze <INPUT> [--sheet] [flags]
   Inspect without writing anything: grid pitch/phase/confidence, logical
@@ -138,7 +145,8 @@ Chroma keying:
 
 Output:
   --target-width N / --target-height N   exact output dims
-  --output-format png|webp|bmp           encoding + derived extension
+  --output-format png|webp|bmp|gif       encoding + derived extension
+                                         (animated inputs: gif only)
   --overwrite / --no-overwrite           overwrite policy (no-clobber
                                          default, everywhere)
 
@@ -175,6 +183,7 @@ process/sheet document fields:
   grid_best_guess        same shape; set when detection declined to snap
   logical_size           [w,h] or null
   output_size            [w,h]
+  frames                 frame count: 1 for stills, N for animated GIFs
   palette                "pico-8" | "file:..." | "lospec:..." | "auto:N" | null
   colors_before, colors_after     unique color counts (null if skipped)
   aa_pixels_changed, aa_passes    AA stats
@@ -186,9 +195,11 @@ process/sheet document fields:
   duration_ms            pipeline wall time
 sheet adds: sprites, tile_size [w,h], sprites_dir.
 
-analyze document: input, size, grid, grid_best_guess, logical_size,
-  unique_colors, detected_bg, bg_border_coverage, sheet_sprites,
-  coarsen_candidates, suggested_coarsen, warnings.
+analyze document: input, size, frames, grid, grid_best_guess,
+  logical_size, unique_colors, detected_bg, bg_border_coverage,
+  sheet_sprites, coarsen_candidates, suggested_coarsen, warnings.
+  frames is 1 for stills; animated GIFs are analyzed on their first
+  frame and report the animation's frame count.
   coarsen_candidates: when a grid is accepted, analyze also snaps at
   1x/2x/4x of the detected pitch and reports each factor's contested-block
   rate ({factor, pitch_x, logical_size, contested_rate}). The detected
@@ -235,6 +246,10 @@ Detected pitch is the render quantum; snap at 2x for era-honest resolution:
 True-resolution asset with a fixed palette and transparent background:
   pixfix process in.png out.png --downscale-mode majority-vote \
     --logical-size --palette pico-8 --remove-bg
+
+Normalize an animated GIF (one grid + one palette across all frames,
+timing preserved):
+  pixfix process anim.gif out.gif --colors 16
 
 Green-screen removal (interior regions too), two keys:
   pixfix process in.png out.png \

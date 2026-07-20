@@ -69,7 +69,39 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
     let unique_before = histogram.unique_colors();
 
     // Determine the target palette
-    let (palette_oklab, palette_rgba) = if let Some(ref name) = config.palette_name {
+    let Some((palette_oklab, palette_rgba)) =
+        resolve_palette(&histogram, config, &state.dither_pairs)?
+    else {
+        // No quantization mode specified
+        return Ok(());
+    };
+
+    // Snap all pixels to the palette
+    let mut matcher = PaletteMatcher::from_parts(palette_oklab, palette_rgba);
+    warn_collapsed_dither_pairs(&mut matcher, &state.dither_pairs);
+    matcher.snap_image(&mut state.image);
+
+    let unique_after = ColorHistogram::from_image(&state.image).unique_colors();
+    state.diagnostics.unique_colors_before = Some(unique_before as u32);
+    state.diagnostics.unique_colors_after = Some(unique_after as u32);
+    info!(colors = unique_after, "Quantization complete");
+
+    Ok(())
+}
+
+/// A resolved palette: parallel OKLAB and RGBA entries.
+pub(crate) type ResolvedPalette = (Vec<Oklab>, Vec<Rgba<u8>>);
+
+/// Resolve the target palette for the configured mode, or `None` when no
+/// quantization mode is set. `histogram` only feeds auto-extraction, so the
+/// animated path can pass a histogram merged across all frames and share
+/// the result.
+pub(crate) fn resolve_palette(
+    histogram: &ColorHistogram,
+    config: &QuantizeConfig,
+    dither_pairs: &[crate::pipeline::DitherPair],
+) -> Result<Option<ResolvedPalette>> {
+    if let Some(ref name) = config.palette_name {
         // Mode 1: Predefined palette
         let pal = palettes::find_palette(name).ok_or_else(|| {
             let available: Vec<&str> = palettes::ALL_PALETTES.iter().map(|p| p.slug).collect();
@@ -84,11 +116,14 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
             colors = pal.colors.len(),
             "Using predefined palette"
         );
-        (palette_to_oklab(pal.colors), palette_to_rgba(pal.colors))
+        Ok(Some((
+            palette_to_oklab(pal.colors),
+            palette_to_rgba(pal.colors),
+        )))
     } else if let Some(ref custom) = config.custom_palette {
         // Mode 2: Custom palette
         info!(colors = custom.len(), "Using custom palette");
-        (palette_to_oklab(custom), palette_to_rgba(custom))
+        Ok(Some((palette_to_oklab(custom), palette_to_rgba(custom))))
     } else if let Some(num) = config.num_colors {
         // Mode 3: Auto-extract via weighted k-means
         if num < 2 {
@@ -98,18 +133,19 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
             )));
         }
         info!(target_colors = num, "Auto-extracting palette via k-means");
-        extract_palette(&histogram, num as usize, config, &state.dither_pairs)?
+        extract_palette(histogram, num as usize, config, dither_pairs).map(Some)
     } else {
-        // No quantization mode specified
-        return Ok(());
-    };
+        Ok(None)
+    }
+}
 
-    // Snap all pixels to the palette
-    let mut matcher = PaletteMatcher::from_parts(palette_oklab, palette_rgba);
-
-    // With a fixed palette, dither pairs can't be pinned — warn when a
-    // detected pair collapses onto a single palette entry.
-    for pair in &state.dither_pairs {
+/// With a fixed palette, dither pairs can't be pinned — warn when a
+/// detected pair collapses onto a single palette entry.
+pub(crate) fn warn_collapsed_dither_pairs(
+    matcher: &mut PaletteMatcher,
+    dither_pairs: &[crate::pipeline::DitherPair],
+) {
+    for pair in dither_pairs {
         if matcher.nearest(pair.a_rgb).0 == matcher.nearest(pair.b_rgb).0 {
             tracing::warn!(
                 a = ?pair.a_rgb,
@@ -118,15 +154,6 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
             );
         }
     }
-
-    matcher.snap_image(&mut state.image);
-
-    let unique_after = ColorHistogram::from_image(&state.image).unique_colors();
-    state.diagnostics.unique_colors_before = Some(unique_before as u32);
-    state.diagnostics.unique_colors_after = Some(unique_after as u32);
-    info!(colors = unique_after, "Quantization complete");
-
-    Ok(())
 }
 
 /// Extract a palette from the image's color histogram using weighted
@@ -140,7 +167,7 @@ fn extract_palette(
     num_colors: usize,
     config: &QuantizeConfig,
     dither_pairs: &[crate::pipeline::DitherPair],
-) -> Result<(Vec<Oklab>, Vec<Rgba<u8>>)> {
+) -> Result<ResolvedPalette> {
     let entries = histogram.opaque_rgb_counts();
     if entries.is_empty() {
         return Err(NormalizeError::Palette(

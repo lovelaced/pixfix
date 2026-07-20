@@ -122,6 +122,9 @@ pub struct ProcessReport {
     pub grid_best_guess: Option<GridReport>,
     pub logical_size: Option<[u32; 2]>,
     pub output_size: [u32; 2],
+    /// Frame count: 1 for still images, the animation's frame count for
+    /// animated GIF inputs.
+    pub frames: u32,
     pub palette: Option<String>,
     pub colors_before: Option<u32>,
     pub colors_after: Option<u32>,
@@ -203,6 +206,7 @@ impl ProcessReport {
             grid_best_guess,
             logical_size,
             output_size: [state.image.width(), state.image.height()],
+            frames: 1,
             palette,
             colors_before: d.unique_colors_before,
             colors_after: d.unique_colors_after,
@@ -274,6 +278,9 @@ pub enum FileStatus {
 pub struct AnalyzeReport {
     pub input: String,
     pub size: [u32; 2],
+    /// Frame count: 1 for still images, the animation's frame count for
+    /// animated GIF inputs (which are analyzed on their first frame).
+    pub frames: u32,
     pub grid: Option<GridReport>,
     pub grid_best_guess: Option<GridReport>,
     pub logical_size: Option<[u32; 2]>,

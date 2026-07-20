@@ -9,10 +9,11 @@ use pixfix::color::palettes;
 use pixfix::config::{load_config, ConfigFile, ConfigSource};
 use pixfix::error::{exit, exit_code, NormalizeError, Result};
 use pixfix::image_util::io::{
-    load_image, load_image_stdin, save_image_atomic, write_image_stdout, OutputFormat,
+    load_image, read_stdin_bytes, save_bytes_atomic, save_image_atomic, write_bytes_stdout,
+    write_image_stdout, OutputFormat,
 };
 use pixfix::paths::check_writable;
-use pixfix::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
+use pixfix::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig, PipelineState};
 use pixfix::report::{
     hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, CoarsenCandidate,
     FileStatus, GridReport, ProcessReport, Reporter, SheetReport,
@@ -171,11 +172,7 @@ fn run_process(
         ));
     }
 
-    let output_path = args.output_path();
     let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
-    if !stdout_output {
-        check_writable(&output_path, overwrite)?;
-    }
 
     // Build the config before touching the image so flag/config errors
     // surface immediately.
@@ -183,11 +180,64 @@ fn run_process(
     config.output_width = args.target_width;
     config.output_height = args.target_height;
 
-    info!(path = %args.input.display(), "Loading image");
-    let image = if stdin_input {
-        load_image_stdin()?
+    // Animation probe: raw bytes are only read for stdin (needed anyway)
+    // and .gif paths; every other input keeps the plain load path. A GIF
+    // with more than one frame takes the animated pipeline.
+    let raw_bytes: Option<Vec<u8>> = if stdin_input {
+        Some(read_stdin_bytes()?)
+    } else if has_gif_extension(&args.input) {
+        Some(
+            std::fs::read(&args.input).map_err(|source| NormalizeError::Io {
+                path: args.input.clone(),
+                source,
+            })?,
+        )
     } else {
-        load_image(&args.input)?
+        None
+    };
+    let input_label: std::path::PathBuf = if stdin_input {
+        "<stdin>".into()
+    } else {
+        args.input.clone()
+    };
+    if let Some(bytes) = raw_bytes.as_deref() {
+        if pixfix::anim::is_gif(bytes) {
+            let anim = pixfix::anim::decode_gif(bytes).map_err(|e| match e {
+                NormalizeError::ImageLoad { source, .. } => NormalizeError::ImageLoad {
+                    path: input_label.clone(),
+                    source,
+                },
+                other => other,
+            })?;
+            if anim.frames.len() > 1 {
+                return run_process_animated(
+                    &args,
+                    anim,
+                    &config,
+                    palette_label,
+                    grid_overridden,
+                    overwrite,
+                    stdout_output,
+                    reporter,
+                );
+            }
+        }
+    }
+
+    let output_path = args.output_path();
+    if !stdout_output {
+        check_writable(&output_path, overwrite)?;
+    }
+
+    info!(path = %args.input.display(), "Loading image");
+    let image = match raw_bytes {
+        Some(bytes) => image::load_from_memory(&bytes)
+            .map_err(|source| NormalizeError::ImageLoad {
+                path: input_label,
+                source,
+            })?
+            .to_rgba8(),
+        None => load_image(&args.input)?,
     };
     reporter.info(format_args!(
         "Loaded {}x{} image: {}",
@@ -235,6 +285,117 @@ fn run_process(
     Ok(ExitCode::SUCCESS)
 }
 
+fn has_gif_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .map(|e| e.eq_ignore_ascii_case("gif"))
+        .unwrap_or(false)
+}
+
+/// The animated `process` path: one grid, one background color, and one
+/// palette shared across all frames; per-frame timing preserved; output is
+/// always an animated GIF.
+#[allow(clippy::too_many_arguments)]
+fn run_process_animated(
+    args: &ProcessArgs,
+    anim: pixfix::anim::AnimatedImage,
+    config: &PipelineConfig,
+    palette_label: Option<String>,
+    grid_overridden: bool,
+    overwrite: bool,
+    stdout_output: bool,
+    reporter: &Reporter,
+) -> Result<ExitCode> {
+    // Animated output is always a GIF: the png default is upgraded, an
+    // explicit gif is honored, anything else is an error.
+    match args.output_format {
+        OutputFormat::Png | OutputFormat::Gif => {}
+        other => {
+            return Err(NormalizeError::InvalidInput(format!(
+                "input is an animated GIF, so the output is always an animated GIF; \
+                 --output-format {} is not supported here (drop the flag or pass gif)",
+                other.extension()
+            )));
+        }
+    }
+
+    let output_path = match args.output {
+        Some(ref out) => out.clone(),
+        None => pixfix::paths::derive_output_path(
+            &args.input,
+            None,
+            &pixfix::paths::OutputNaming {
+                suffix: "_normalized",
+                extension: "gif",
+            },
+        ),
+    };
+    if !stdout_output {
+        check_writable(&output_path, overwrite)?;
+    }
+
+    let frame_count = anim.frames.len() as u32;
+    reporter.info(format_args!(
+        "Loaded {}x{} animated GIF ({} frames): {}",
+        anim.frames[0].width(),
+        anim.frames[0].height(),
+        frame_count,
+        args.input.display()
+    ));
+
+    let overlay_source = args.debug_overlay.as_ref().map(|_| anim.frames[0].clone());
+
+    let started = Instant::now();
+    let state = pixfix::anim::run_pipeline_animated(anim, config)?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    // Debug overlay renders from the first frame.
+    if let (Some(path), Some(source)) = (&args.debug_overlay, overlay_source) {
+        match (&state.grid, &state.diagnostics.block_vote_shares) {
+            (Some(grid), Some(shares)) => {
+                check_writable(path, overwrite)?;
+                let overlay = pixfix::pipeline::render_share_overlay(&source, grid, shares);
+                save_image_atomic(&overlay, path, OutputFormat::Png)?;
+                reporter.info(format_args!("Debug overlay: {}", path.display()));
+            }
+            _ => reporter.info("Debug overlay skipped: no grid was applied"),
+        }
+    }
+
+    let bytes = pixfix::anim::encode_gif(&state.frames, &state.delays)?;
+    if stdout_output {
+        write_bytes_stdout(&bytes)?;
+    } else {
+        save_bytes_atomic(&bytes, &output_path)?;
+    }
+
+    // Reuse the still-image report from a first-frame view of the result;
+    // only the frame count is animation-specific.
+    let first_frame = state.frames.first().expect("animated state has frames");
+    let report_state = PipelineState {
+        image: first_frame.clone(),
+        original_width: state.original_width,
+        original_height: state.original_height,
+        grid: state.grid,
+        bg_mask: None,
+        dither_pairs: Vec::new(),
+        diagnostics: state.diagnostics.clone(),
+    };
+    let mut report = ProcessReport::from_state(
+        &report_state,
+        args.input.display().to_string(),
+        output_path.display().to_string(),
+        palette_label,
+        grid_overridden,
+        duration_ms,
+    );
+    report.frames = frame_count;
+    report_pipeline_human(reporter, &report);
+    reporter.info(format_args!("Saved: {}", output_path.display()));
+    reporter.emit(&report);
+
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_analyze(
     args: pixfix::cli::AnalyzeArgs,
     config_file: &ConfigFile,
@@ -245,7 +406,33 @@ fn run_analyze(
 
     let (config, _, grid_overridden) = build_config(&args.pipeline, config_file)?;
 
-    let image = load_image(&args.input)?;
+    // Animated GIFs are analyzed on their first frame; the frame count is
+    // reported alongside.
+    let mut frames = 1u32;
+    let image = if has_gif_extension(&args.input) {
+        let bytes = std::fs::read(&args.input).map_err(|source| NormalizeError::Io {
+            path: args.input.clone(),
+            source,
+        })?;
+        if pixfix::anim::is_gif(&bytes) {
+            let anim = pixfix::anim::decode_gif(&bytes).map_err(|e| match e {
+                NormalizeError::ImageLoad { source, .. } => NormalizeError::ImageLoad {
+                    path: args.input.clone(),
+                    source,
+                },
+                other => other,
+            })?;
+            frames = anim.frames.len() as u32;
+            anim.frames
+                .into_iter()
+                .next()
+                .expect("decoder rejects empty GIFs")
+        } else {
+            load_image(&args.input)?
+        }
+    } else {
+        load_image(&args.input)?
+    };
     let (w, h) = (image.width(), image.height());
 
     // Grid detection on a scratch state — nothing is written anywhere.
@@ -339,6 +526,7 @@ fn run_analyze(
     let report = AnalyzeReport {
         input: args.input.display().to_string(),
         size: [w, h],
+        frames,
         logical_size: state.grid.map(|g| {
             let (lw, lh) = g.logical_size(w, h);
             [lw, lh]
@@ -361,6 +549,12 @@ fn run_analyze(
         h,
         args.input.display()
     ));
+    if report.frames > 1 {
+        reporter.info(format_args!(
+            "Frames: {} (animated GIF; first frame analyzed)",
+            report.frames
+        ));
+    }
     if let Some(ref g) = report.grid {
         reporter.info(format_args!(
             "Grid: {:.3}x{:.3} px, phase ({:.1}, {:.1}), confidence {:.0}%",
@@ -677,6 +871,7 @@ fn run_sheet_command(
             grid_best_guess: None,
             logical_size: None,
             output_size: [sheet.width(), sheet.height()],
+            frames: 1,
             palette: palette_label,
             colors_before: None,
             colors_after: None,

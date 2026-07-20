@@ -333,7 +333,7 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
 }
 
 /// Exact pixel-repeat upscale by integer factors per axis.
-fn integer_upscale(image: &RgbaImage, fx: u32, fy: u32) -> RgbaImage {
+pub(crate) fn integer_upscale(image: &RgbaImage, fx: u32, fy: u32) -> RgbaImage {
     let (w, h) = (image.width(), image.height());
     let mut out = RgbaImage::new(w * fx, h * fy);
     for y in 0..h {

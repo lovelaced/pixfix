@@ -1,3 +1,4 @@
+pub mod anim;
 #[cfg(feature = "cli")]
 pub mod batch;
 #[cfg(feature = "cli")]

@@ -240,6 +240,14 @@ pixfix process [OPTIONS] <INPUT> [OUTPUT]
 
 Output defaults to `<input>_normalized.png`.
 
+**Animated GIFs.** A GIF with more than one frame is normalized as one
+animation, not as independent images: the grid is detected once on the first
+frame, the background color is resolved once, and a single palette is
+extracted from all frames together, so nothing drifts or flickers between
+frames. Each frame is then snapped with those shared settings. Per-frame
+timing is preserved and the output is always an animated GIF
+(`<input>_normalized.gif`). Static GIFs take the normal single-image path.
+
 <details>
 <summary><strong>All options</strong></summary>
 <br>
@@ -322,7 +330,7 @@ cluster's most representative real color, never invented averages.
 | `--target-width <N>` / `--target-height <N>` | Explicit output size |
 | `--logical-size` | Reduced modes: emit the true logical resolution instead of the default crisp integer re-upscale |
 | `--keep-alpha` | Preserve per-pixel alpha instead of binarizing blocks to opaque/transparent |
-| `--output-format <png\|webp\|bmp>` | Output encoding; also sets the derived extension (default: png) |
+| `--output-format <png\|webp\|bmp\|gif>` | Output encoding; also sets the derived extension (default: png; animated inputs always produce gif) |
 | `--overwrite` / `--no-overwrite` | Overwrite policy (no-clobber by default) |
 | `--debug-overlay <PATH>` | Also write a diagnostic PNG: source dimmed, blocks tinted red by how contested their color vote was — a wrong pitch or phase lights up instantly |
 

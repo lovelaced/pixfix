@@ -427,6 +427,111 @@ fn chroma_tolerance_requires_chroma_key() {
         .code(2);
 }
 
+/// Write a 3-frame animated gif: the shared synthetic sprite with a
+/// 2-cell red square moving one cell per frame.
+fn write_animated_gif(dir: &std::path::Path) -> std::path::PathBuf {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame};
+
+    let path = dir.join("anim.gif");
+    let file = std::fs::File::create(&path).unwrap();
+    let mut encoder = GifEncoder::new(file);
+    encoder.set_repeat(Repeat::Infinite).unwrap();
+    for i in 0..3u32 {
+        let mut img = common::render_at_pitch(8, 4.0, 0.0);
+        let x0 = 4 + i * 4;
+        for y in 8..16 {
+            for x in x0..(x0 + 8) {
+                img.put_pixel(x, y, image::Rgba([250, 40, 40, 255]));
+            }
+        }
+        let frame = Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(100, 1));
+        encoder.encode_frame(frame).unwrap();
+    }
+    path
+}
+
+fn decode_gif_frames(path: &std::path::Path) -> Vec<image::Frame> {
+    use image::AnimationDecoder;
+    let bytes = std::fs::read(path).unwrap();
+    image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+        .unwrap()
+        .into_frames()
+        .collect_frames()
+        .unwrap()
+}
+
+#[test]
+fn animated_gif_output_is_animated_and_deterministic() {
+    let dir = TempDir::new().unwrap();
+    let input = write_animated_gif(dir.path());
+    let out1 = dir.path().join("a.gif");
+    let out2 = dir.path().join("b.gif");
+    for out in [&out1, &out2] {
+        cmd()
+            .arg("process")
+            .arg(&input)
+            .arg(out)
+            .args(["--colors", "8", "--seed", "3", "--quiet"])
+            .assert()
+            .success();
+    }
+    assert_eq!(
+        std::fs::read(&out1).unwrap(),
+        std::fs::read(&out2).unwrap(),
+        "same animated input + seed must produce identical bytes"
+    );
+    let frames = decode_gif_frames(&out1);
+    assert_eq!(frames.len(), 3, "frame count must be preserved");
+}
+
+#[test]
+fn animated_gif_rejects_non_gif_output_format() {
+    let dir = TempDir::new().unwrap();
+    let input = write_animated_gif(dir.path());
+    cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(dir.path().join("out.webp"))
+        .args(["--output-format", "webp"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("animated GIF"));
+}
+
+#[test]
+fn animated_gif_json_reports_frames_and_derives_gif_name() {
+    let dir = TempDir::new().unwrap();
+    let input = write_animated_gif(dir.path());
+    let assert = cmd()
+        .arg("process")
+        .arg(&input)
+        .args(["--json", "--colors", "8", "--seed", "3"])
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["frames"], 3);
+    assert!(
+        doc["output"].as_str().unwrap().ends_with("_normalized.gif"),
+        "derived output for an animated input must be .gif, got {}",
+        doc["output"]
+    );
+    assert!(dir.path().join("anim_normalized.gif").exists());
+
+    // Stills carry the same always-present field with value 1.
+    let still = common::write_test_image(dir.path(), "still.png", 8, 4.0);
+    let assert = cmd()
+        .arg("process")
+        .arg(&still)
+        .arg(dir.path().join("still_out.png"))
+        .arg("--json")
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["frames"], 1);
+}
+
 #[test]
 fn low_confidence_noise_does_not_snap() {
     let dir = TempDir::new().unwrap();
