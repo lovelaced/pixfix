@@ -299,7 +299,9 @@
 (function () {
   var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var targets = document.querySelectorAll(".section, .stage, .example");
-  if (reduced || !("IntersectionObserver" in window)) {
+  // Deep links (#demo etc.) jump past the reveal choreography — the
+  // visitor must never land on invisible content.
+  if (reduced || location.hash || !("IntersectionObserver" in window)) {
     targets.forEach(function (el) { el.classList.add("visible"); });
     return;
   }
