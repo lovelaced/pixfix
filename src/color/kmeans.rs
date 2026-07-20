@@ -1,5 +1,5 @@
 use palette::Oklab;
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
 use rand::Rng;
 
 use crate::color::oklab::oklab_distance_sq;
@@ -17,7 +17,7 @@ pub fn kmeans_oklab(colors: &[Oklab], k: usize, max_iterations: usize) -> Vec<Ok
     let k = k.min(colors.len());
 
     // K-means++ initialization
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut centroids = kmeans_plus_plus_init(colors, k, &mut rng);
 
     let mut assignments = vec![0usize; colors.len()];
@@ -94,7 +94,7 @@ fn kmeans_plus_plus_init(colors: &[Oklab], k: usize, rng: &mut impl Rng) -> Vec<
         }
 
         // Weighted random selection
-        let threshold = rng.gen::<f32>() * total;
+        let threshold = rng.random::<f32>() * total;
         let mut cumulative = 0.0f32;
         let mut chosen = colors.len() - 1;
         for (i, &w) in weights.iter().enumerate() {
@@ -116,9 +116,7 @@ pub fn nearest_centroid(color: Oklab, centroids: &[Oklab]) -> usize {
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| {
-            oklab_distance_sq(color, **a)
-                .partial_cmp(&oklab_distance_sq(color, **b))
-                .unwrap()
+            oklab_distance_sq(color, **a).total_cmp(&oklab_distance_sq(color, **b))
         })
         .map(|(i, _)| i)
         .unwrap_or(0)
@@ -130,7 +128,7 @@ pub fn subsample(colors: &[Oklab], max_samples: usize) -> Vec<Oklab> {
     if colors.len() <= max_samples {
         return colors.to_vec();
     }
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut indices: Vec<usize> = (0..colors.len()).collect();
     indices.shuffle(&mut rng);
     indices.truncate(max_samples);
@@ -157,7 +155,7 @@ mod tests {
 
         // Centroids should be near 0.3 and 0.7
         let mut ls: Vec<f32> = centroids.iter().map(|c| c.l).collect();
-        ls.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ls.sort_by(f32::total_cmp);
         assert!((ls[0] - 0.3).abs() < 0.05);
         assert!((ls[1] - 0.7).abs() < 0.05);
     }

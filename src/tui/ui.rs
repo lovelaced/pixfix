@@ -421,7 +421,7 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
     let best_size = diag
         .grid_variance_scores
         .iter()
-        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(s, _)| *s);
 
     let bar_width = inner.width.saturating_sub(16) as f32;
@@ -531,7 +531,7 @@ fn draw_color_histogram(frame: &mut Frame, app: &App, area: Rect) {
             if let Some(best) = diag
                 .grid_variance_scores
                 .iter()
-                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
             {
                 if best.0 > 1 {
                     lines.push(Line::from(vec![

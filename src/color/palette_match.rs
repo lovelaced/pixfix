@@ -19,9 +19,7 @@ pub fn snap_to_palette(image: &mut RgbaImage, palette_oklab: &[Oklab], palette_r
             .iter()
             .enumerate()
             .min_by(|(_, a), (_, b)| {
-                oklab_distance_sq(p_ok, **a)
-                    .partial_cmp(&oklab_distance_sq(p_ok, **b))
-                    .unwrap()
+                oklab_distance_sq(p_ok, **a).total_cmp(&oklab_distance_sq(p_ok, **b))
             })
             .map(|(i, _)| i)
             .unwrap();
