@@ -181,6 +181,7 @@ impl PipelineOptions {
                 border_threshold: self.bg_border_threshold.unwrap_or(0.4),
                 color_tolerance: self.bg_color_tolerance.unwrap_or(0.05),
                 flood_fill: self.bg_flood_fill.unwrap_or(true),
+                defringe: true,
             },
             downscale: DownscaleConfig {
                 mode: self.downscale_mode.unwrap_or_default(),

@@ -108,6 +108,10 @@ pub struct PipelineDiagnostics {
     pub aa_passes_run: u32,
     /// Per-block winning-vote shares from grid normalization.
     pub block_vote_shares: Option<BlockShareMask>,
+    /// Detected background color, border coverage, and pixels removed.
+    pub detected_bg: Option<[u8; 3]>,
+    pub bg_coverage: Option<f32>,
+    pub bg_pixels_removed: Option<u64>,
 }
 
 /// State carried through the pipeline stages.
@@ -159,19 +163,42 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
         aa_removal::remove_aa(&mut state, &config.aa)?;
     }
 
-    // Stage 3: Grid normalization
+    // Stage 3: Background detection + mask, at full resolution where the AA
+    // fringe is genuinely 1px wide. Nothing is cleared yet — the mask rides
+    // through grid normalization (masked pixels don't vote) and is applied
+    // afterwards, so fringes can't get baked into solid halo blocks.
+    if config.background.enabled {
+        if let Some(bg) = background::resolve_background(&state.image, &config.background) {
+            state.bg_mask = Some(background::build_bg_mask(
+                &state.image,
+                &bg,
+                &config.background,
+            ));
+            state.diagnostics.detected_bg = Some([bg.color[0], bg.color[1], bg.color[2]]);
+            state.diagnostics.bg_coverage = Some(bg.coverage);
+        } else {
+            info!("No dominant border color detected, skipping background removal");
+        }
+    }
+
+    // Stage 4: Grid normalization (mask-aware)
     let used_snap_mode = config.downscale.mode == DownscaleMode::Snap;
     if state.grid.is_some() {
         downscale::majority_vote_downscale(&mut state, &config.downscale)?;
     }
 
-    // Stage 4: Color quantization (at logical pixel resolution — fast)
+    // Stage 5: Apply the background mask
+    if let Some(mask) = state.bg_mask.take() {
+        let removed = background::apply_bg_mask(&mut state.image, &mask);
+        state.diagnostics.bg_pixels_removed = Some(removed as u64);
+        info!(removed, "Background removal complete");
+    }
+
+    // Stage 6: Color quantization (after background removal so background
+    // colors never consume palette slots)
     if !config.quantize.skip {
         quantize::quantize_colors(&mut state, &config.quantize)?;
     }
-
-    // Stage 5: Background removal
-    background::remove_background(&mut state.image, &config.background)?;
 
     // Stage 6: Resize to final output size
     // Snap mode already outputs at original resolution, so only resize if
