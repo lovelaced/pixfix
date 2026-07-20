@@ -96,6 +96,10 @@ pub struct PipelineFlags {
     #[arg(long)]
     pub aa_threshold: Option<f32>,
 
+    /// Maximum AA removal passes (wide AA ramps need several) [default: 3]
+    #[arg(long, requires = "aa_threshold")]
+    pub aa_passes: Option<u32>,
+
     // --- Color Quantization ---
     /// Use a predefined palette (see `palette list` for options)
     #[arg(long, group = "palette_source", value_parser = parse_palette_name)]
@@ -190,6 +194,7 @@ impl PipelineFlags {
             downscale_mode: self.downscale_mode,
             aa_threshold: self.aa_threshold,
             aa_skip: self.aa_threshold.map(|_| false),
+            aa_passes: self.aa_passes,
             palette,
             no_quantize: self.no_quantize.then_some(true),
             bg_enabled: self.bg_enabled(),

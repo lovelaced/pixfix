@@ -1,7 +1,7 @@
 use image::{Rgba, RgbaImage};
 
 /// The 8 directions for 8-connected neighborhood.
-const OFFSETS: [(i32, i32); 8] = [
+pub const OFFSETS: [(i32, i32); 8] = [
     (-1, -1),
     (0, -1),
     (1, -1),

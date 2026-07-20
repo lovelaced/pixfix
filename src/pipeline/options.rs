@@ -57,6 +57,7 @@ pub struct PipelineOptions {
     // Anti-aliasing
     pub aa_threshold: Option<f32>,
     pub aa_skip: Option<bool>,
+    pub aa_passes: Option<u32>,
     // Quantization
     pub palette: Option<PaletteSource>,
     pub no_quantize: Option<bool>,
@@ -82,6 +83,7 @@ impl PipelineOptions {
             downscale_mode: self.downscale_mode.or(lower.downscale_mode),
             aa_threshold: self.aa_threshold.or(lower.aa_threshold),
             aa_skip: self.aa_skip.or(lower.aa_skip),
+            aa_passes: self.aa_passes.or(lower.aa_passes),
             palette: self.palette.or(lower.palette),
             no_quantize: self.no_quantize.or(lower.no_quantize),
             bg_enabled: self.bg_enabled.or(lower.bg_enabled),
@@ -156,6 +158,8 @@ impl PipelineOptions {
             },
             aa: AaRemovalConfig {
                 threshold: self.aa_threshold.unwrap_or(0.5),
+                max_passes: self.aa_passes.unwrap_or(3),
+                protect_dither: true,
                 // AA is opt-in: enabled only when a threshold was specified
                 // somewhere, unless explicitly skipped.
                 skip: self.aa_skip.unwrap_or(self.aa_threshold.is_none()),
@@ -226,6 +230,7 @@ impl crate::config::ConfigFile {
             aa_threshold: self.aa.threshold,
             // A threshold in the file implies AA on (unless the file also says skip).
             aa_skip: self.aa.skip.or(self.aa.threshold.map(|_| false)),
+            aa_passes: None,
             palette,
             no_quantize: self.quantize.skip,
             bg_enabled: self.background.enabled,
