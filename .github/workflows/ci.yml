@@ -98,8 +98,10 @@ jobs:
 
   # ── Tauri desktop app ─────────────────────────────────────────────────
   # Needs system libs on Linux, bun for frontend, Tauri CLI for bundling.
-  # The frontend bundle is built by tauri.conf.json's beforeBuildCommand
-  # (pixfix-relative), so no separate frontend step or config override.
+  # The frontend bundle is built by tauri.conf.json's beforeBuildCommand;
+  # Tauri executes hooks from the cargo workspace root, hence the
+  # repo-root-relative paths in the config. No separate frontend step or
+  # config override needed.
   build-tauri:
     name: Tauri / ${{ matrix.name }}
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'

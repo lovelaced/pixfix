@@ -5,8 +5,8 @@
   "identifier": "com.pixfix.app",
   "build": {
     "frontendDist": "./ui",
-    "beforeDevCommand": "bun build ui/src/app.ts --outfile ui/app.js --sourcemap=inline",
-    "beforeBuildCommand": "bun build ui/src/app.ts --outfile ui/app.js --minify"
+    "beforeDevCommand": "bun build pixfix/ui/src/app.ts --outfile pixfix/ui/app.js --sourcemap=inline",
+    "beforeBuildCommand": "bun build pixfix/ui/src/app.ts --outfile pixfix/ui/app.js --minify"
   },
   "app": {
     "withGlobalTauri": true,
