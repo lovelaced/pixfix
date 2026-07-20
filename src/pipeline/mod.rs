@@ -44,6 +44,44 @@ impl BlockShareMask {
     }
 }
 
+/// Render a diagnostic overlay: the source image dimmed, with each block
+/// tinted red in proportion to how contested its color vote was (share
+/// 1.0 = untouched, share at/below 0.5 = strongest tint). Makes a wrong
+/// pitch or phase visible at a glance.
+pub fn render_share_overlay(source: &RgbaImage, grid: &Grid, shares: &BlockShareMask) -> RgbaImage {
+    let mut out = source.clone();
+    // Dim the base so the heat reads clearly.
+    for p in out.pixels_mut() {
+        p[0] = (p[0] as u16 * 55 / 100) as u8;
+        p[1] = (p[1] as u16 * 55 / 100) as u8;
+        p[2] = (p[2] as u16 * 55 / 100) as u8;
+    }
+    let edges_x = grid.edges_x(source.width());
+    let edges_y = grid.edges_y(source.height());
+    let bw = (edges_x.len() - 1).min(shares.blocks_w as usize);
+    let bh = (edges_y.len() - 1).min(shares.blocks_h as usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let share = shares.shares[by * shares.blocks_w as usize + bx];
+            // 0 at share >= 1.0, 1 at share <= 0.5.
+            let heat = ((1.0 - share) * 2.0).clamp(0.0, 1.0);
+            if heat <= 0.0 {
+                continue;
+            }
+            for y in edges_y[by]..edges_y[by + 1] {
+                for x in edges_x[bx]..edges_x[bx + 1] {
+                    let p = out.get_pixel_mut(x, y);
+                    let a = heat * 0.85;
+                    p[0] = (p[0] as f32 * (1.0 - a) + 243.0 * a) as u8;
+                    p[1] = (p[1] as f32 * (1.0 - a) + 139.0 * a) as u8;
+                    p[2] = (p[2] as f32 * (1.0 - a) + 168.0 * a) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Configuration for the grid detection stage.
 #[derive(Debug, Clone)]
 pub struct GridDetectConfig {

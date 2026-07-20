@@ -196,9 +196,23 @@ fn run_process(
         args.input.display()
     ));
 
+    let overlay_source = args.debug_overlay.as_ref().map(|_| image.clone());
+
     let started = Instant::now();
     let state = run_pipeline(image, &config)?;
     let duration_ms = started.elapsed().as_millis() as u64;
+
+    if let (Some(path), Some(source)) = (&args.debug_overlay, overlay_source) {
+        match (&state.grid, &state.diagnostics.block_vote_shares) {
+            (Some(grid), Some(shares)) => {
+                check_writable(path, overwrite)?;
+                let overlay = pixfix::pipeline::render_share_overlay(&source, grid, shares);
+                save_image_atomic(&overlay, path, OutputFormat::Png)?;
+                reporter.info(format_args!("Debug overlay: {}", path.display()));
+            }
+            _ => reporter.info("Debug overlay skipped: no grid was applied"),
+        }
+    }
 
     if stdout_output {
         write_image_stdout(&state.image, args.output_format)?;

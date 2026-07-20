@@ -324,6 +324,7 @@ cluster's most representative real color, never invented averages.
 | `--keep-alpha` | Preserve per-pixel alpha instead of binarizing blocks to opaque/transparent |
 | `--output-format <png\|webp\|bmp>` | Output encoding; also sets the derived extension (default: png) |
 | `--overwrite` / `--no-overwrite` | Overwrite policy (no-clobber by default) |
+| `--debug-overlay <PATH>` | Also write a diagnostic PNG: source dimmed, blocks tinted red by how contested their color vote was — a wrong pitch or phase lights up instantly |
 
 Derived output names always get the output format's extension — a `.jpg`
 input produces `_normalized.png`. Pass `-` as input to read from stdin, or as

@@ -140,6 +140,15 @@ Output:
   --overwrite / --no-overwrite           overwrite policy (no-clobber
                                          default, everywhere)
 
+Diagnostics:
+  --debug-overlay PATH   (process only) also write a PNG of the source
+                         dimmed with each block tinted red in proportion
+                         to how contested its color vote was; a wrong
+                         pitch/phase tints the whole frame, while tinting
+                         confined to noisy regions means the grid is
+                         right. Skipped (with a note) when no grid was
+                         applied.
+
 Batch only:
   --suffix S             output stem suffix (default _normalized; '' ok)
   --preserve-dirs        recreate input tree under the output dir

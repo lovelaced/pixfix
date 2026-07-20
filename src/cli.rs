@@ -332,6 +332,12 @@ pub struct ProcessArgs {
     #[arg(long, value_enum, default_value_t)]
     pub output_format: crate::image_util::io::OutputFormat,
 
+    /// Also write a diagnostic overlay PNG: the source dimmed, blocks
+    /// tinted red by how contested their color vote was — a wrong pitch or
+    /// phase lights up instantly
+    #[arg(long)]
+    pub debug_overlay: Option<PathBuf>,
+
     /// Overwrite output file if it exists
     #[arg(long, overrides_with = "no_overwrite")]
     pub overwrite: bool,

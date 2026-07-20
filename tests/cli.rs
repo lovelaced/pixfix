@@ -284,6 +284,24 @@ fn fractional_pitch_detected_end_to_end() {
 }
 
 #[test]
+fn debug_overlay_written_alongside_output() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let overlay = dir.path().join("overlay.png");
+    cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(dir.path().join("out.png"))
+        .arg("--debug-overlay")
+        .arg(&overlay)
+        .arg("--quiet")
+        .assert()
+        .success();
+    let img = image::open(&overlay).expect("overlay is a valid image");
+    assert_eq!(img.width(), 32, "overlay is at source resolution");
+}
+
+#[test]
 fn analyze_reports_coarsen_candidates() {
     // A clean pixel-perfect image: the render quantum IS the art, so rates
     // must be published for 1x/2x/4x and no coarsening suggested.
