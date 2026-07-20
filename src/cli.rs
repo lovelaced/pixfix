@@ -1,6 +1,9 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+use crate::error::{NormalizeError, Result};
+use crate::pipeline::options::{PaletteSource, PipelineOptions};
+
 #[derive(Parser, Debug)]
 #[command(
     name = "normalize-pixelart",
@@ -123,6 +126,88 @@ pub struct PipelineFlags {
     /// Use global replacement instead of flood-fill (removes interior bg too)
     #[arg(long)]
     pub no_flood_fill: bool,
+}
+
+impl PipelineFlags {
+    /// Lower CLI flags into pipeline options.
+    ///
+    /// Does the palette-file / Lospec I/O up front so bad palettes fail before
+    /// any image is loaded.
+    pub fn to_options(&self) -> Result<PipelineOptions> {
+        // Palette source precedence within the CLI layer:
+        // --palette-file > --lospec > --palette > --colors.
+        let palette = if let Some(ref path) = self.palette_file {
+            let colors = crate::color::palettes::load_hex_file(path)?;
+            Some(PaletteSource::Custom {
+                colors,
+                label: Some(format!("file:{}", path.display())),
+            })
+        } else if let Some(slug) = self.lospec_slug() {
+            #[cfg(feature = "lospec")]
+            {
+                let pal = crate::color::lospec::fetch_lospec_palette(slug)?;
+                Some(PaletteSource::Custom {
+                    colors: pal.colors,
+                    label: Some(format!("lospec:{}", pal.slug)),
+                })
+            }
+            #[cfg(not(feature = "lospec"))]
+            {
+                let _ = slug;
+                None
+            }
+        } else if let Some(ref name) = self.palette {
+            Some(PaletteSource::Named(name.clone()))
+        } else {
+            self.colors.map(PaletteSource::AutoExtract)
+        };
+
+        let bg_color = match self.bg_color {
+            Some(ref hex) => Some(
+                crate::config::parse_hex_color(hex)
+                    .map_err(NormalizeError::Config)?,
+            ),
+            None => None,
+        };
+
+        let downscale_mode = self
+            .downscale_mode
+            .parse()
+            .map(Some)
+            .map_err(NormalizeError::Config)?;
+
+        Ok(PipelineOptions {
+            grid_size: self.grid_size,
+            grid_phase: self.grid_phase,
+            // NOTE: still always Some because of the clap default; becomes a
+            // real Option (so config files can win only when the flag is
+            // absent) when the flag defaults move into into_config().
+            max_grid_candidate: Some(self.max_grid_candidate),
+            no_grid_detect: self.no_grid_detect.then_some(true),
+            downscale_mode,
+            aa_threshold: self.aa_threshold,
+            aa_skip: self.aa_threshold.map(|_| false),
+            palette,
+            no_quantize: self.no_quantize.then_some(true),
+            bg_enabled: self.remove_bg.then_some(true),
+            bg_color,
+            bg_border_threshold: self.bg_threshold,
+            bg_color_tolerance: self.bg_tolerance,
+            bg_flood_fill: self.no_flood_fill.then_some(false),
+            output_width: None,
+            output_height: None,
+        })
+    }
+
+    #[cfg(feature = "lospec")]
+    fn lospec_slug(&self) -> Option<&str> {
+        self.lospec.as_deref()
+    }
+
+    #[cfg(not(feature = "lospec"))]
+    fn lospec_slug(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -310,7 +395,7 @@ pub struct PaletteExtractArgs {
     pub output: Option<PathBuf>,
 }
 
-fn parse_phase(s: &str) -> Result<(u32, u32), String> {
+fn parse_phase(s: &str) -> std::result::Result<(u32, u32), String> {
     let parts: Vec<&str> = s.split(',').collect();
     if parts.len() != 2 {
         return Err("Phase must be in format 'X,Y' (e.g., '1,2')".to_string());

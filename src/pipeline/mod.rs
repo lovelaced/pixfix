@@ -2,6 +2,7 @@ pub mod aa_removal;
 pub mod background;
 pub mod downscale;
 pub mod grid_detect;
+pub mod options;
 pub mod quantize;
 
 use crate::error::Result;
@@ -11,6 +12,7 @@ use tracing::info;
 pub use aa_removal::AaRemovalConfig;
 pub use background::{BackgroundConfig, detect_border_color, is_bg_pixel};
 pub use downscale::DownscaleMode;
+pub use options::{resolve_pipeline_config, PaletteSource, PipelineOptions};
 pub use quantize::QuantizeConfig;
 
 /// Configuration for the grid detection stage.
