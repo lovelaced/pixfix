@@ -25,6 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # docs/ is deployed as-is: the wasm demo bundle (docs/demo/pkg) is
+      # prebuilt and committed. Regenerate with:
+      #   wasm-pack build wasm --target web --release --out-dir ../docs/demo/pkg
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs

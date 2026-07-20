@@ -6,6 +6,8 @@ into clean, grid-aligned game assets.
 
 Install: cargo install pixfix
 Binary releases: https://github.com/lovelaced/pixfix/releases
+Browser demo: https://lovelaced.github.io/pixfix/#demo — the pipeline
+compiled to WebAssembly, entirely client-side (images never leave the page).
 
 
 ## PIPELINE (stage order)

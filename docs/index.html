@@ -6,7 +6,7 @@
   <title>pixfix — clean pixel art, one grid at a time</title>
   <meta name="description" content="Normalize AI-generated pixel art into clean, grid-aligned game assets. Fractional grid detection, dither-preserving quantization, background removal, chroma keying.">
   <link rel="stylesheet" href="style.css">
-  <noscript><style>.section, .stage, .example { opacity: 1; transform: none; } .cell.on { animation: none; opacity: 1; filter: none; transform: none; }</style></noscript>
+  <noscript><style>.section, .stage, .example { opacity: 1; transform: none; } .cell.on { animation: none; opacity: 1; filter: none; transform: none; } .demo-body { display: none; } .demo-fallback { display: block; }</style></noscript>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='1' width='6' height='6' fill='%23cba6f7'/><rect x='9' y='1' width='6' height='6' fill='%23f38ba8'/><rect x='1' y='9' width='6' height='6' fill='%2389b4fa'/><rect x='9' y='9' width='6' height='6' fill='%23a6e3a1'/></svg>">
 </head>
 <body>
@@ -16,6 +16,7 @@
   <div class="nav-links">
     <a href="#pipeline">pipeline</a>
     <a href="#quickstart">quick start</a>
+    <a href="#demo">try it</a>
     <a href="#reference">reference</a>
     <a href="#agents">agents</a>
     <a href="#app">desktop</a>
@@ -125,6 +126,49 @@
     <p class="example-label">A whole directory in parallel, PICO-8 palette:</p>
     <pre><code><span class="prompt">$</span> pixfix batch ./sprites out/ --palette pico-8</code></pre>
   </div>
+</section>
+
+<section class="section" id="demo">
+  <h2><span class="h-mark">##</span> Try it</h2>
+  <p>
+    The same pipeline, compiled to WebAssembly. Everything runs right here in
+    the page — your image is never uploaded anywhere.
+  </p>
+  <div class="demo-body" id="demoBody">
+    <div class="demo-drop" id="demoDrop" tabindex="0" role="button"
+         aria-label="Drop a sprite here, or press Enter to choose a file">
+      <span>drop a sprite here, or click to choose — nothing leaves your browser</span>
+    </div>
+    <input type="file" id="demoFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+    <div class="demo-controls">
+      <label for="demoColors">colors
+        <input type="number" id="demoColors" min="0" max="256" step="1" value="32">
+        <span class="demo-note">0 = off</span>
+      </label>
+      <label for="demoCoarsen">coarsen
+        <select id="demoCoarsen">
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+    </div>
+    <div class="demo-result" id="demoResult" hidden>
+      <figure class="demo-panel">
+        <img id="demoBefore" alt="your original image">
+        <figcaption>original</figcaption>
+      </figure>
+      <figure class="demo-panel">
+        <img id="demoAfter" alt="the normalized result">
+        <figcaption>normalized</figcaption>
+      </figure>
+    </div>
+    <p class="demo-meta" id="demoMeta" hidden></p>
+  </div>
+  <p class="demo-fallback fine" id="demoFallback" hidden>
+    The in-browser demo couldn't start here (it needs WebAssembly and a normal
+    web context). The <a href="#quickstart">CLI</a> does everything it does and more.
+  </p>
 </section>
 
 <section class="section" id="reference">
@@ -268,6 +312,148 @@
     });
   }, { rootMargin: "0px 0px -8% 0px", threshold: 0.05 });
   targets.forEach(function (el) { io.observe(el); });
+})();
+
+// ── Try-it demo: the pipeline compiled to wasm ─────────────────────────
+// The module is lazy-loaded on first approach to the drop zone (or eagerly
+// with ?autoload=1, which the smoke test uses). If it can't load — old
+// browser, file://, blocked wasm — the demo body hides and a note appears.
+(function () {
+  var body = document.getElementById("demoBody");
+  var fallback = document.getElementById("demoFallback");
+  if (!body) return;
+  var drop = document.getElementById("demoDrop");
+  var fileInput = document.getElementById("demoFile");
+  var colorsInput = document.getElementById("demoColors");
+  var coarsenInput = document.getElementById("demoCoarsen");
+  var result = document.getElementById("demoResult");
+  var meta = document.getElementById("demoMeta");
+  var before = document.getElementById("demoBefore");
+  var after = document.getElementById("demoAfter");
+
+  var wasmPromise = null;
+  var bytes = null;
+  var fileName = "";
+  var beforeUrl = null;
+  var afterUrl = null;
+
+  function loadWasm() {
+    if (!wasmPromise) {
+      wasmPromise = import("./demo/pkg/pixfix_wasm.js")
+        .then(function (mod) {
+          return mod.default().then(function () {
+            console.log("pixfix wasm demo ready");
+            return mod;
+          });
+        })
+        .catch(function (err) {
+          console.warn("pixfix wasm demo unavailable:", err);
+          body.hidden = true;
+          fallback.hidden = false;
+          throw err;
+        });
+    }
+    return wasmPromise;
+  }
+
+  function setMeta(text) {
+    meta.hidden = !text;
+    meta.textContent = text || "";
+  }
+
+  function fmtPitch(p) {
+    return Math.round(p * 1000) / 1000 + "px";
+  }
+
+  function run() {
+    if (!bytes) return;
+    setMeta("processing " + fileName + "…");
+    loadWasm()
+      .then(function (mod) {
+        // Let the status line paint before the synchronous pipeline call.
+        setTimeout(function () {
+          var colors = Math.max(0, parseInt(colorsInput.value, 10) || 0);
+          var coarsen = parseInt(coarsenInput.value, 10) || 1;
+          var out;
+          try {
+            out = mod.normalize(bytes, colors, coarsen);
+          } catch (err) {
+            setMeta(String(err));
+            return;
+          }
+          if (afterUrl) URL.revokeObjectURL(afterUrl);
+          afterUrl = URL.createObjectURL(new Blob([out.png], { type: "image/png" }));
+          after.src = afterUrl;
+          result.hidden = false;
+          if (out.accepted) {
+            var pitch = fmtPitch(out.pitchX);
+            if (out.pitchY !== out.pitchX) pitch += " x " + fmtPitch(out.pitchY);
+            setMeta(
+              "grid " + pitch +
+              " · confidence " + Math.round(out.confidence * 100) + "%" +
+              " · logical " + out.logicalW + "x" + out.logicalH
+            );
+          } else if (out.guessPitch) {
+            setMeta("low confidence — no grid applied; showing best guess " + fmtPitch(out.guessPitch));
+          } else {
+            setMeta("no grid detected — color and background cleanup still applied");
+          }
+        }, 30);
+      })
+      .catch(function () {});
+  }
+
+  function accept(file) {
+    if (!file) return;
+    fileName = file.name || "image";
+    file.arrayBuffer().then(function (buf) {
+      bytes = new Uint8Array(buf);
+      if (beforeUrl) URL.revokeObjectURL(beforeUrl);
+      beforeUrl = URL.createObjectURL(file);
+      before.src = beforeUrl;
+      run();
+    });
+  }
+
+  // Failure is surfaced via the fallback note; warm-up callers just swallow.
+  function warmWasm() {
+    loadWasm().catch(function () {});
+  }
+
+  // Warm the module as soon as someone shows intent; loadWasm is idempotent.
+  ["pointerenter", "focusin", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, warmWasm, { once: true });
+  });
+
+  drop.addEventListener("click", function () { fileInput.click(); });
+  drop.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+  fileInput.addEventListener("change", function () { accept(fileInput.files[0]); });
+
+  ["dragenter", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, function (e) {
+      e.preventDefault();
+      drop.classList.add("drag");
+    });
+  });
+  ["dragleave", "drop"].forEach(function (type) {
+    drop.addEventListener(type, function (e) {
+      e.preventDefault();
+      drop.classList.remove("drag");
+    });
+  });
+  drop.addEventListener("drop", function (e) {
+    accept(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]);
+  });
+
+  colorsInput.addEventListener("change", run);
+  coarsenInput.addEventListener("change", run);
+
+  if (new URLSearchParams(location.search).get("autoload")) warmWasm();
 })();
 
 // ── Active nav link ────────────────────────────────────────────────────

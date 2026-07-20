@@ -1,0 +1,30 @@
+[package]
+name = "pixfix-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Browser bindings for the pixfix pipeline (docs-site demo)"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+# The wasm-pack-bundled wasm-opt predates rustc enabling bulk memory by
+# default; spell the post-MVP features out (and optimize for size — this
+# ships to browsers).
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-Os",
+    "--enable-bulk-memory",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+]
+
+[dependencies]
+# Core pipeline only: no cli, no rayon, no lospec — everything the wasm
+# target can't (or shouldn't) carry.
+pixfix = { path = "..", default-features = false }
+image = { workspace = true, features = ["png", "jpeg"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"

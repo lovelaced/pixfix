@@ -288,6 +288,92 @@ main { max-width: 880px; margin: 0 auto; padding: 0 24px; }
 .jv { color: var(--peach); }
 .js { color: var(--green); }
 
+/* ── Try-it demo ─────────────────────────────────────────────────────── */
+
+.demo-drop {
+  display: grid;
+  place-items: center;
+  min-height: 110px;
+  padding: 24px;
+  background: var(--mantle);
+  border: 2px dashed var(--surface2);
+  border-radius: 10px;
+  color: var(--subtext0);
+  font-size: 14px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+.demo-drop:hover,
+.demo-drop:focus-visible,
+.demo-drop.drag {
+  border-color: var(--mauve);
+  color: var(--text);
+  background: color-mix(in srgb, var(--mauve) 6%, var(--mantle));
+  outline: none;
+}
+
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin-top: 14px;
+  font-size: 14px;
+  color: var(--subtext1);
+}
+.demo-controls label { display: inline-flex; align-items: center; gap: 8px; }
+.demo-controls input[type="number"],
+.demo-controls select {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: var(--text);
+  background: var(--surface0);
+  border: 1px solid var(--surface1);
+  border-radius: 6px;
+  padding: 4px 8px;
+  transition: border-color 0.18s ease;
+}
+.demo-controls input[type="number"] { width: 5em; }
+.demo-controls input[type="number"]:focus,
+.demo-controls select:focus {
+  border-color: var(--mauve);
+  outline: none;
+}
+.demo-note { color: var(--overlay0); font-size: 12px; }
+
+.demo-result {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 16px;
+}
+/* display: grid above would defeat the hidden attribute. */
+.demo-result[hidden] { display: none; }
+.demo-panel {
+  margin: 0;
+  background: var(--mantle);
+  border: 1px solid var(--surface0);
+  border-radius: 8px;
+  padding: 10px;
+}
+.demo-panel img {
+  display: block;
+  width: 100%;
+  image-rendering: pixelated;
+  border-radius: 4px;
+  /* Checkerboard so transparent results read as transparent. */
+  background: repeating-conic-gradient(var(--surface0) 0% 25%, var(--mantle) 0% 50%) 0 0 / 16px 16px;
+}
+.demo-panel figcaption {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--overlay0);
+  text-align: center;
+}
+
+.demo-meta { margin-top: 12px; font-size: 13px; color: var(--subtext0); }
+.demo-fallback { margin-top: 4px; }
+
 /* ── Footer ──────────────────────────────────────────────────────────── */
 
 .footer {
@@ -308,4 +394,5 @@ main { max-width: 880px; margin: 0 auto; padding: 0 24px; }
   .nav-links { gap: 12px; }
   .hero { padding-top: 48px; }
   .hero-grid { grid-template-columns: repeat(10, 16px); grid-auto-rows: 16px; }
+  .demo-result { grid-template-columns: 1fr; }
 }

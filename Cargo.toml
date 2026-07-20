@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "desktop"]
+members = [".", "desktop", "wasm"]
 
 [workspace.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

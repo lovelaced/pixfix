@@ -3503,6 +3503,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixfix-wasm"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "js-sys",
+ "pixfix",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"

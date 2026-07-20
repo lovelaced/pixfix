@@ -17,7 +17,7 @@ Snap to grid. Remove AA fuzz. Reduce to a palette. Remove backgrounds.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/lovelaced/pixfix?include_prereleases&label=release)](https://github.com/lovelaced/pixfix/releases)
 
-[Docs](https://lovelaced.github.io/pixfix/) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
+[Docs](https://lovelaced.github.io/pixfix/) (with an in-browser demo) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
 
 </div>
 
