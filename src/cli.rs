@@ -24,7 +24,7 @@ pub struct Cli {
     pub config: Option<PathBuf>,
 
     /// Ignore any config file, including one auto-discovered in the cwd
-    #[arg(long, global = true, conflicts_with = "config")]
+    #[arg(long, global = true, conflicts_with = "config", hide_short_help = true)]
     pub no_config: bool,
 
     /// Emit one machine-readable JSON result document to stdout; progress
@@ -95,15 +95,15 @@ pub struct PipelineFlags {
     pub grid_size: Option<f32>,
 
     /// Override grid phase offset as "X,Y" (default: auto-detect)
-    #[arg(long, value_parser = parse_phase, requires = "grid_size")]
+    #[arg(long, value_parser = parse_phase, requires = "grid_size", hide_short_help = true)]
     pub grid_phase: Option<(u32, u32)>,
 
     /// Skip grid detection entirely (requires --grid-size)
-    #[arg(long, requires = "grid_size")]
+    #[arg(long, requires = "grid_size", hide_short_help = true)]
     pub no_grid_detect: bool,
 
     /// Maximum grid size candidate to test during detection [default: 32]
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub max_grid_candidate: Option<u32>,
 
     /// Multiply the final grid pitch (auto-detected or --grid-size) by an
@@ -116,7 +116,7 @@ pub struct PipelineFlags {
     /// Confidence floor (0.0-1.0) below which detection declines to snap
     /// and only reports its best guess [default: 0.35]. Lower it to accept
     /// shakier grids on heavily anti-aliased images; 0 accepts anything.
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub min_confidence: Option<f32>,
 
     // --- Downscale ---
@@ -126,12 +126,12 @@ pub struct PipelineFlags {
 
     /// Preserve original per-pixel alpha instead of binarizing each block
     /// to fully opaque or fully transparent
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub keep_alpha: bool,
 
     /// For reduced-resolution modes: output the true logical size instead
     /// of the default crisp integer re-upscale
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub logical_size: bool,
 
     // --- Anti-aliasing ---
@@ -141,7 +141,7 @@ pub struct PipelineFlags {
     pub aa_threshold: Option<f32>,
 
     /// Maximum AA removal passes (wide AA ramps need several) [default: 3]
-    #[arg(long, requires = "aa_threshold")]
+    #[arg(long, requires = "aa_threshold", hide_short_help = true)]
     pub aa_passes: Option<u32>,
 
     // --- Color Quantization ---
@@ -172,7 +172,7 @@ pub struct PipelineFlags {
 
     /// Disable dither preservation: no pair detection, no centroid pinning,
     /// no AA dither guard — quantization may flatten dithered shading
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub flatten_dither: bool,
 
     // --- Background Removal ---
@@ -181,7 +181,7 @@ pub struct PipelineFlags {
     pub remove_bg: bool,
 
     /// Disable background removal (overrides a config file that enables it)
-    #[arg(long, overrides_with = "remove_bg")]
+    #[arg(long, overrides_with = "remove_bg", hide_short_help = true)]
     pub no_remove_bg: bool,
 
     /// Explicit background color as hex (e.g., "FF00FF" or "#FF00FF")
@@ -189,19 +189,19 @@ pub struct PipelineFlags {
     pub bg_color: Option<[u8; 3]>,
 
     /// Minimum fraction of border pixels for auto-detection (0.0-1.0) [default: 0.4]
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub bg_threshold: Option<f32>,
 
     /// Color tolerance for background matching in OKLAB space [default: 0.05]
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub bg_tolerance: Option<f32>,
 
     /// Remove background with flood-fill from the border (the default)
-    #[arg(long, overrides_with = "no_flood_fill")]
+    #[arg(long, overrides_with = "no_flood_fill", hide_short_help = true)]
     pub flood_fill: bool,
 
     /// Use global replacement instead of flood-fill (removes interior bg too)
-    #[arg(long, overrides_with = "flood_fill")]
+    #[arg(long, overrides_with = "flood_fill", hide_short_help = true)]
     pub no_flood_fill: bool,
 
     // --- Chroma keying ---
@@ -211,7 +211,7 @@ pub struct PipelineFlags {
     pub chroma_key: Vec<[u8; 3]>,
 
     /// OKLAB match tolerance for chroma keys [default: 0.05]
-    #[arg(long, requires = "chroma_key")]
+    #[arg(long, requires = "chroma_key", hide_short_help = true)]
     pub chroma_tolerance: Option<f32>,
 }
 
@@ -321,21 +321,21 @@ pub struct ProcessArgs {
 
     // --- Output Size ---
     /// Target output width (default: same as input)
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub target_width: Option<u32>,
 
     /// Target output height (default: same as input)
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub target_height: Option<u32>,
 
     /// Output encoding (also sets the derived output extension)
-    #[arg(long, value_enum, default_value_t)]
+    #[arg(long, value_enum, default_value_t, hide_short_help = true)]
     pub output_format: crate::image_util::io::OutputFormat,
 
     /// Also write a diagnostic overlay PNG: the source dimmed, blocks
     /// tinted red by how contested their color vote was — a wrong pitch or
     /// phase lights up instantly
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     pub debug_overlay: Option<PathBuf>,
 
     /// Overwrite output file if it exists
@@ -343,7 +343,7 @@ pub struct ProcessArgs {
     pub overwrite: bool,
 
     /// Never overwrite outputs (overrides a config file that enables it)
-    #[arg(long, overrides_with = "overwrite")]
+    #[arg(long, overrides_with = "overwrite", hide_short_help = true)]
     pub no_overwrite: bool,
 
     /// Pipeline options
@@ -388,7 +388,7 @@ pub struct BatchArgs {
     pub overwrite: bool,
 
     /// Never overwrite outputs (overrides a config file that enables it)
-    #[arg(long, overrides_with = "overwrite")]
+    #[arg(long, overrides_with = "overwrite", hide_short_help = true)]
     pub no_overwrite: bool,
 
     /// Suffix appended to output stems (pass '' for none) [default: _normalized]
@@ -445,7 +445,7 @@ pub struct SheetArgs {
     pub overwrite: bool,
 
     /// Never overwrite outputs (overrides a config file that enables it)
-    #[arg(long, overrides_with = "overwrite")]
+    #[arg(long, overrides_with = "overwrite", hide_short_help = true)]
     pub no_overwrite: bool,
 
     // --- Auto-split options ---

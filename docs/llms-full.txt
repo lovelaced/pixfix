@@ -89,6 +89,8 @@ pixfix tui [INPUT]
 
 ## PIPELINE FLAGS (process/analyze/batch/sheet)
 
+Note: `-h` prints a curated subset; `--help` lists every flag below.
+
 Grid:
   --grid-size N          force pitch; fractional accepted (10.667)
   --grid-phase X,Y       force phase (requires --grid-size)

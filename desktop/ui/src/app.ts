@@ -146,6 +146,7 @@ interface AppState {
   imagePath: string | null;
   imageInfo: ImageInfo | null;
   settingsFocusIndex: number;
+  showAdvanced: boolean;
   processing: boolean;
   palettes: PaletteInfo[];
   paletteIndex: number;
@@ -194,6 +195,7 @@ const state: AppState = {
   imagePath: null,
   imageInfo: null,
   settingsFocusIndex: 0,
+  showAdvanced: false,
   processing: false,
   palettes: [],
   paletteIndex: 0,
@@ -267,11 +269,13 @@ const DOWNSCALE_MODES = ['snap', 'center-weighted', 'majority-vote', 'center-pix
 interface SettingSection {
   section: string;
   key?: undefined;
+  advanced?: undefined;
 }
 
 interface SettingRow {
   section?: undefined;
   key: string;
+  advanced?: boolean;
   label: string;
   value: string;
   help: string;
@@ -280,7 +284,7 @@ interface SettingRow {
 
 type SettingEntry = SettingSection | SettingRow;
 
-function getSettings(): SettingEntry[] {
+function getAllSettings(): SettingEntry[] {
   const c = state.config;
   return [
     { section: 'Grid Detection' },
@@ -291,19 +295,19 @@ function getSettings(): SettingEntry[] {
       changed: c.gridSize !== null,
     },
     {
-      key: 'gridPhaseX', label: 'Phase X',
+      advanced: true, key: 'gridPhaseX', label: 'Phase X',
       value: c.gridPhaseX === null ? 'auto' : String(c.gridPhaseX),
       help: 'Override the X offset of the grid alignment. Usually auto-detected.',
       changed: c.gridPhaseX !== null,
     },
     {
-      key: 'gridPhaseY', label: 'Phase Y',
+      advanced: true, key: 'gridPhaseY', label: 'Phase Y',
       value: c.gridPhaseY === null ? 'auto' : String(c.gridPhaseY),
       help: 'Override the Y offset of the grid alignment. Usually auto-detected.',
       changed: c.gridPhaseY !== null,
     },
     {
-      key: 'noGridDetect', label: 'Skip Grid',
+      advanced: true, key: 'noGridDetect', label: 'Skip Grid',
       value: c.noGridDetect ? 'on' : 'off',
       help: 'Skip grid detection entirely. Useful if your image is already at logical resolution.',
       changed: c.noGridDetect,
@@ -315,13 +319,13 @@ function getSettings(): SettingEntry[] {
       changed: c.coarsen !== null,
     },
     {
-      key: 'minConfidence', label: 'Min Confidence',
+      advanced: true, key: 'minConfidence', label: 'Min Confidence',
       value: c.minConfidence === null ? '0.35' : c.minConfidence.toFixed(2),
       help: 'Confidence floor below which grid detection declines to snap (0.0–1.0, default 0.35). Lower it to accept shakier grids on heavily anti-aliased images.',
       changed: c.minConfidence !== null,
     },
     {
-      key: 'maxGridCandidate', label: 'Max Grid',
+      advanced: true, key: 'maxGridCandidate', label: 'Max Grid',
       value: String(c.maxGridCandidate),
       help: 'Maximum grid size to test during auto-detection (default: 32).',
       changed: c.maxGridCandidate !== 32,
@@ -384,19 +388,19 @@ function getSettings(): SettingEntry[] {
       changed: c.bgColor !== null,
     },
     {
-      key: 'borderThreshold', label: 'Border Thresh',
+      advanced: true, key: 'borderThreshold', label: 'Border Thresh',
       value: c.borderThreshold === null ? '0.40' : c.borderThreshold.toFixed(2),
       help: 'Fraction of border pixels that must match for auto-detection (0.0\u20131.0, default: 0.40).',
       changed: c.borderThreshold !== null,
     },
     {
-      key: 'bgTolerance', label: 'BG Tolerance',
+      advanced: true, key: 'bgTolerance', label: 'BG Tolerance',
       value: c.bgTolerance.toFixed(2),
       help: 'How different a pixel can be from the background color and still count as background. Higher = more aggressive.',
       changed: c.bgTolerance !== 0.05,
     },
     {
-      key: 'floodFill', label: 'Flood Fill',
+      advanced: true, key: 'floodFill', label: 'Flood Fill',
       value: c.floodFill ? 'on' : 'off',
       help: 'On: only remove connected background from edges. Off: remove matching color everywhere.',
       changed: !c.floodFill,
@@ -415,18 +419,43 @@ function getSettings(): SettingEntry[] {
       changed: c.outputScale !== null,
     },
     {
-      key: 'outputWidth', label: 'Width',
+      advanced: true, key: 'outputWidth', label: 'Width',
       value: c.outputWidth === null ? 'auto' : String(c.outputWidth),
       help: 'Explicit output width in pixels. Overrides scale.',
       changed: c.outputWidth !== null,
     },
     {
-      key: 'outputHeight', label: 'Height',
+      advanced: true, key: 'outputHeight', label: 'Height',
       value: c.outputHeight === null ? 'auto' : String(c.outputHeight),
       help: 'Explicit output height in pixels. Overrides scale.',
       changed: c.outputHeight !== null,
     },
   ];
+}
+
+// Curated view: auto-detected tuning settings collapse into a bottom
+// "Advanced" section (mirrors the CLI's short -h vs full --help split).
+function getSettings(): SettingEntry[] {
+  const entries = getAllSettings();
+  const advanced = entries.filter((s): s is SettingRow => !s.section && !!s.advanced);
+  const tuned = advanced.filter((s) => s.changed).length;
+  const out: SettingEntry[] = entries.filter((s) => s.section || !s.advanced);
+  out.push({ section: 'Advanced' });
+  out.push({
+    key: 'showAdvanced', label: 'Tuning',
+    value: state.showAdvanced ? 'hide' : tuned > 0 ? `show (${tuned} tuned)` : 'show',
+    help: 'Grid phase, confidence floor, detection limits, background thresholds, and exact output size. Auto-detection handles these for most images.',
+    changed: !state.showAdvanced && tuned > 0,
+  });
+  if (state.showAdvanced) out.push(...advanced);
+  return out;
+}
+
+function toggleAdvanced(): void {
+  state.showAdvanced = !state.showAdvanced;
+  const idx = getSettingRows().findIndex((r) => r.key === 'showAdvanced');
+  if (idx >= 0) state.settingsFocusIndex = idx;
+  renderSettings();
 }
 
 function getSettingRows(): SettingRow[] {
@@ -709,7 +738,9 @@ function renderSettings(): void {
       html += `<span class="setting-label">${s.label}</span>`;
       html += `<span class="setting-value${changed}">`;
 
-      if (SELECT_SETTINGS.includes(s.key)) {
+      if (s.key === 'showAdvanced') {
+        html += `<span class="setting-toggle" data-key="showAdvanced">${escapeHtml(s.value)}</span>`;
+      } else if (SELECT_SETTINGS.includes(s.key)) {
         // Always render as dropdown
         html += renderInlineSelect(s.key);
       } else if (BOOLEAN_SETTINGS.includes(s.key)) {
@@ -879,6 +910,10 @@ function renderInlineInput(key: string): string {
 }
 
 function startEditing(key: string): void {
+  if (key === 'showAdvanced') {
+    toggleAdvanced();
+    return;
+  }
   // Booleans toggle immediately
   if (BOOLEAN_SETTINGS.includes(key)) {
     adjustSetting(key, 1);
@@ -1416,6 +1451,10 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
       e.preventDefault();
       const row = rows[state.settingsFocusIndex];
       if (row) {
+        if (row.key === 'showAdvanced') {
+          toggleAdvanced();
+          return;
+        }
         adjustSetting(row.key, 1);
         renderSettings();
         autoProcess();
@@ -1426,6 +1465,10 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
       e.preventDefault();
       const row = rows[state.settingsFocusIndex];
       if (row) {
+        if (row.key === 'showAdvanced') {
+          toggleAdvanced();
+          return;
+        }
         adjustSetting(row.key, -1);
         renderSettings();
         autoProcess();

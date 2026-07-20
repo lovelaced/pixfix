@@ -232,6 +232,10 @@ For each pixel, examines its 8-connected neighbors. If the pixel lies "between" 
 
 ## CLI Reference
 
+`-h` shows a curated set of flags — the ones that change results, like
+`--grid-size` and `--coarsen`. Tuning flags for detection thresholds and
+edge cases only appear in `--help`, which is always complete.
+
 ### `process` — Normalize a single image
 
 ```
