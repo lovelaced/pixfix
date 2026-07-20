@@ -149,6 +149,39 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
     (px, phx) = refine_axis(&cols, px, phx);
     (py, phy) = refine_axis(&rows, py, phy);
 
+    // Cross-axis harmonic reconciliation: when one axis sits at an integer
+    // multiple of the other, the coarser one has usually locked onto a
+    // harmonic of the true pitch (dither and streak patterns make that
+    // easy). Re-refine the coarser axis at the finer axis's pitch and adopt
+    // it when it scores competitively — agreement between axes is strong
+    // evidence. A genuinely anisotropic image keeps its ratio, because the
+    // sub-pitch scores poorly there (same energy, double coverage).
+    {
+        let reconcile = |p_big: &mut f64, ph_big: &mut f64, prof: &AxisProfile, p_small: f64| {
+            let m = *p_big / p_small;
+            let m_round = m.round();
+            if (2.0..=4.0).contains(&m_round) && (m - m_round).abs() < 0.06 * m_round {
+                let (cand_p, cand_ph) = refine_axis(prof, p_small, 0.0);
+                let cand_s = score_axis(prof, cand_p, cand_ph);
+                let cur_s = score_axis(prof, *p_big, *ph_big);
+                if cand_s * TIE_FACTOR >= cur_s {
+                    debug!(
+                        from = *p_big,
+                        to = cand_p,
+                        "Cross-axis reconciliation: adopting the finer pitch"
+                    );
+                    *p_big = cand_p;
+                    *ph_big = cand_ph;
+                }
+            }
+        };
+        if px > py {
+            reconcile(&mut px, &mut phx, &cols, py);
+        } else if py > px {
+            reconcile(&mut py, &mut phy, &rows, px);
+        }
+    }
+
     // Square-grid policy: constrain equal when the two pitches agree within
     // tolerance; re-refine each axis's phase at the shared pitch.
     let tol = (0.02 * px.max(py)).max(0.25);
@@ -806,6 +839,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(override_grid(&config), Some(Grid::from_integer(6, (1, 2))));
+    }
+
+    #[test]
+    fn test_cross_axis_harmonic_reconciliation() {
+        // True pitch 3 on both axes, but ~90% of horizontal cell PAIRS share
+        // a color, so the 6px harmonic scores within the tie factor on x and
+        // the prefer-larger rule locks onto it (the telescope failure mode).
+        // The y-axis stays uncorrelated and finds 3; reconciliation must
+        // pull x back down to agree.
+        let cells = 24u32;
+        let pitch = 3u32;
+        let size = cells * pitch;
+        let mut img = RgbaImage::new(size, size);
+        let pal = palette();
+        let mut seed = 7u32;
+        let mut cell_colors = vec![Rgba([0, 0, 0, 255]); (cells * cells) as usize];
+        for cy in 0..cells as usize {
+            for cx in 0..cells as usize {
+                let base = pal[((cx / 2) * 17 + cy * 31 + (cx / 2) * cy * 7) % pal.len()];
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let broken = (seed % 100) >= 90;
+                cell_colors[cy * cells as usize + cx] = if broken {
+                    pal[(cx * 13 + cy * 5 + 3) % pal.len()]
+                } else {
+                    base
+                };
+            }
+        }
+        for y in 0..size {
+            for x in 0..size {
+                let idx = (y / pitch) as usize * cells as usize + (x / pitch) as usize;
+                img.put_pixel(x, y, cell_colors[idx]);
+            }
+        }
+
+        let state = detect(img);
+        let grid = state
+            .grid
+            .or(state.diagnostics.grid_best_guess)
+            .expect("some guess");
+        assert!(
+            (grid.pitch_x - 3.0).abs() < 0.1,
+            "x must reconcile to the true pitch, got {}",
+            grid.pitch_x
+        );
+        assert!((grid.pitch_y - 3.0).abs() < 0.1);
     }
 
     #[test]
