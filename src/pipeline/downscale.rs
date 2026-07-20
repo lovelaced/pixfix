@@ -617,7 +617,15 @@ mod tests {
         for y in 0..4 {
             for x in 0..4 {
                 // 10 clear, 6 red
-                img.put_pixel(x, y, if y < 2 || (y == 2 && x < 2) { clear } else { red });
+                img.put_pixel(
+                    x,
+                    y,
+                    if y < 2 || (y == 2 && x < 2) {
+                        clear
+                    } else {
+                        red
+                    },
+                );
             }
         }
         let mut state = state_with_grid(img, 4, (0, 0));
@@ -630,7 +638,15 @@ mod tests {
         let mut img = RgbaImage::new(4, 4);
         for y in 0..4 {
             for x in 0..4 {
-                img.put_pixel(x, y, if y < 2 || (y == 2 && x < 2) { red } else { clear });
+                img.put_pixel(
+                    x,
+                    y,
+                    if y < 2 || (y == 2 && x < 2) {
+                        red
+                    } else {
+                        clear
+                    },
+                );
             }
         }
         let mut state = state_with_grid(img, 4, (0, 0));
@@ -759,7 +775,11 @@ mod tests {
 
         let mask = state.diagnostics.block_vote_shares.as_ref().unwrap();
         assert_eq!((mask.blocks_w, mask.blocks_h), (2, 1));
-        assert!(mask.shares[0] > 0.9, "uniform block share {}", mask.shares[0]);
+        assert!(
+            mask.shares[0] > 0.9,
+            "uniform block share {}",
+            mask.shares[0]
+        );
         assert!(
             mask.shares[1] < crate::pipeline::LOW_VOTE_SHARE,
             "contested block share {}",

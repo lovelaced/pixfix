@@ -172,12 +172,10 @@ impl ProcessReport {
             None
         };
 
-        let logical_size = state
-            .grid
-            .map(|g| {
-                let (w, h) = g.logical_size(state.original_width, state.original_height);
-                [w, h]
-            });
+        let logical_size = state.grid.map(|g| {
+            let (w, h) = g.logical_size(state.original_width, state.original_height);
+            [w, h]
+        });
 
         let (low, total) = d
             .block_vote_shares

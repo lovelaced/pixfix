@@ -82,10 +82,7 @@ pub enum ConfigSource {
 ///
 /// An explicitly passed path that does not exist is an error; cwd
 /// auto-discovery is silent when absent. `no_config` skips discovery entirely.
-pub fn load_config(
-    explicit: Option<&Path>,
-    no_config: bool,
-) -> Result<(ConfigFile, ConfigSource)> {
+pub fn load_config(explicit: Option<&Path>, no_config: bool) -> Result<(ConfigFile, ConfigSource)> {
     if no_config {
         return Ok((ConfigFile::default(), ConfigSource::None));
     }
@@ -107,11 +104,19 @@ pub fn load_config(
     };
 
     let content = std::fs::read_to_string(&path).map_err(|e| {
-        NormalizeError::Config(format!("failed to read config file {}: {}", path.display(), e))
+        NormalizeError::Config(format!(
+            "failed to read config file {}: {}",
+            path.display(),
+            e
+        ))
     })?;
 
     let config: ConfigFile = toml::from_str(&content).map_err(|e| {
-        NormalizeError::Config(format!("failed to parse config file {}: {}", path.display(), e))
+        NormalizeError::Config(format!(
+            "failed to parse config file {}: {}",
+            path.display(),
+            e
+        ))
     })?;
 
     Ok((config, source))

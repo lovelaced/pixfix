@@ -21,11 +21,29 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp"];
 /// threads, in arbitrary order).
 #[derive(Debug, Clone)]
 pub enum BatchEvent {
-    Started { total: usize },
-    FileDone { index: usize, input: PathBuf, output: PathBuf },
-    FileSkipped { index: usize, input: PathBuf, reason: String },
-    FileFailed { index: usize, input: PathBuf, error: String },
-    Finished { succeeded: usize, failed: usize, skipped: usize },
+    Started {
+        total: usize,
+    },
+    FileDone {
+        index: usize,
+        input: PathBuf,
+        output: PathBuf,
+    },
+    FileSkipped {
+        index: usize,
+        input: PathBuf,
+        reason: String,
+    },
+    FileFailed {
+        index: usize,
+        input: PathBuf,
+        error: String,
+    },
+    Finished {
+        succeeded: usize,
+        failed: usize,
+        skipped: usize,
+    },
 }
 
 /// Batch behavior knobs.

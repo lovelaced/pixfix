@@ -43,7 +43,11 @@ pub fn split_sheet(
 
     info!(
         tiles = tiles.len(),
-        cols = if tiles.is_empty() { 0 } else { tiles.last().unwrap().col + 1 },
+        cols = if tiles.is_empty() {
+            0
+        } else {
+            tiles.last().unwrap().col + 1
+        },
         rows = row,
         tile_w,
         tile_h,

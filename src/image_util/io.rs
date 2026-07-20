@@ -83,10 +83,12 @@ pub fn save_image_atomic(image: &RgbaImage, path: &Path, format: OutputFormat) -
     })?;
 
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let mut tmp = tempfile::NamedTempFile::new_in(dir.unwrap_or(Path::new(".")))
-        .map_err(|source| NormalizeError::Io {
-            path: path.to_path_buf(),
-            source,
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(dir.unwrap_or(Path::new("."))).map_err(|source| {
+            NormalizeError::Io {
+                path: path.to_path_buf(),
+                source,
+            }
         })?;
     tmp.write_all(&bytes).map_err(|source| NormalizeError::Io {
         path: path.to_path_buf(),

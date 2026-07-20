@@ -74,10 +74,7 @@ fn fetch_inner(slug: &str, refresh: bool) -> std::result::Result<LospecPalette, 
     let json: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("Failed to parse Lospec JSON: {}", e))?;
 
-    let name = json["name"]
-        .as_str()
-        .unwrap_or(slug)
-        .to_string();
+    let name = json["name"].as_str().unwrap_or(slug).to_string();
 
     let colors_arr = json["colors"]
         .as_array()
@@ -110,14 +107,17 @@ fn fetch_inner(slug: &str, refresh: bool) -> std::result::Result<LospecPalette, 
 fn parse_hex_rgb(hex: &str) -> std::result::Result<[u8; 3], String> {
     let hex = hex.trim().trim_start_matches('#');
     if hex.len() != 6 {
-        return Err(format!("Invalid hex color: '{}' (expected 6 hex digits)", hex));
+        return Err(format!(
+            "Invalid hex color: '{}' (expected 6 hex digits)",
+            hex
+        ));
     }
-    let r = u8::from_str_radix(&hex[0..2], 16)
-        .map_err(|_| format!("Invalid hex color: '{}'", hex))?;
-    let g = u8::from_str_radix(&hex[2..4], 16)
-        .map_err(|_| format!("Invalid hex color: '{}'", hex))?;
-    let b = u8::from_str_radix(&hex[4..6], 16)
-        .map_err(|_| format!("Invalid hex color: '{}'", hex))?;
+    let r =
+        u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("Invalid hex color: '{}'", hex))?;
+    let g =
+        u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("Invalid hex color: '{}'", hex))?;
+    let b =
+        u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("Invalid hex color: '{}'", hex))?;
     Ok([r, g, b])
 }
 
@@ -167,13 +167,18 @@ fn save_to_cache(slug: &str, name: &str, colors: &[[u8; 3]]) -> std::result::Res
         .map_err(|e| format!("Failed to create cache directory: {}", e))?;
 
     let path = dir.join(format!("{}.hex", slug));
-    let mut content = format!("; name: {}\n; fetched from https://lospec.com/palette-list/{}\n", name, slug);
+    let mut content = format!(
+        "; name: {}\n; fetched from https://lospec.com/palette-list/{}\n",
+        name, slug
+    );
     for color in colors {
-        content.push_str(&format!("{:02X}{:02X}{:02X}\n", color[0], color[1], color[2]));
+        content.push_str(&format!(
+            "{:02X}{:02X}{:02X}\n",
+            color[0], color[1], color[2]
+        ));
     }
 
-    std::fs::write(&path, content)
-        .map_err(|e| format!("Failed to write cache file: {}", e))?;
+    std::fs::write(&path, content).map_err(|e| format!("Failed to write cache file: {}", e))?;
 
     Ok(())
 }
@@ -182,7 +187,10 @@ fn save_to_cache(slug: &str, name: &str, colors: &[[u8; 3]]) -> std::result::Res
 pub fn format_palette(palette: &LospecPalette) -> String {
     let mut out = format!("{} ({} colors)\n", palette.name, palette.colors.len());
     for color in &palette.colors {
-        out.push_str(&format!("  #{:02X}{:02X}{:02X}\n", color[0], color[1], color[2]));
+        out.push_str(&format!(
+            "  #{:02X}{:02X}{:02X}\n",
+            color[0], color[1], color[2]
+        ));
     }
     out
 }
@@ -191,7 +199,10 @@ pub fn format_palette(palette: &LospecPalette) -> String {
 pub fn palette_to_hex_string(palette: &LospecPalette) -> String {
     let mut content = String::new();
     for color in &palette.colors {
-        content.push_str(&format!("{:02X}{:02X}{:02X}\n", color[0], color[1], color[2]));
+        content.push_str(&format!(
+            "{:02X}{:02X}{:02X}\n",
+            color[0], color[1], color[2]
+        ));
     }
     content
 }

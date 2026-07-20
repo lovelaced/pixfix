@@ -69,7 +69,12 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
     }
     if let Some(size) = config.override_size {
         let grid = if let Some(phase) = config.override_phase {
-            info!(grid_size = size, phase_x = phase.0, phase_y = phase.1, "Using override grid size and phase");
+            info!(
+                grid_size = size,
+                phase_x = phase.0,
+                phase_y = phase.1,
+                "Using override grid size and phase"
+            );
             Grid::from_size_phase(size, phase)
         } else {
             // Size overridden but phase not — auto-detect the phase for this
@@ -156,7 +161,10 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
 
     let grid = Grid::new(px as f32, py as f32, phx as f32, phy as f32);
     if grid.validate(width, height).is_err() {
-        warn!(?grid, "Detected grid failed validation; leaving image untouched");
+        warn!(
+            ?grid,
+            "Detected grid failed validation; leaving image untouched"
+        );
         return Ok(());
     }
 
@@ -229,7 +237,12 @@ fn compute_profiles(image: &image::RgbaImage) -> (AxisProfile, AxisProfile) {
     let (col_acc, row_acc) = (0..height)
         .into_par_iter()
         .fold(
-            || (vec![(0.0f64, 0.0f64); width], vec![(0.0f64, 0.0f64); height]),
+            || {
+                (
+                    vec![(0.0f64, 0.0f64); width],
+                    vec![(0.0f64, 0.0f64); height],
+                )
+            },
             |(mut cols, mut rows), y| {
                 let row = y * width;
                 for (x, col) in cols.iter_mut().enumerate().skip(1) {
@@ -249,7 +262,12 @@ fn compute_profiles(image: &image::RgbaImage) -> (AxisProfile, AxisProfile) {
             },
         )
         .reduce(
-            || (vec![(0.0f64, 0.0f64); width], vec![(0.0f64, 0.0f64); height]),
+            || {
+                (
+                    vec![(0.0f64, 0.0f64); width],
+                    vec![(0.0f64, 0.0f64); height],
+                )
+            },
             |(mut c1, mut r1), (c2, r2)| {
                 for i in 0..c1.len() {
                     c1[i].0 += c2[i].0;
@@ -341,7 +359,9 @@ fn quality_axis(p: &AxisProfile, pitch: f64, phase: f64) -> f64 {
         if b <= 0.0 {
             continue;
         }
-        let lo = ((b.floor() as i64) - widen).clamp(1, len - 1).max(last_hi + 1);
+        let lo = ((b.floor() as i64) - widen)
+            .clamp(1, len - 1)
+            .max(last_hi + 1);
         let hi = ((b.ceil() as i64) + widen).clamp(1, len - 1);
         for j in lo..=hi {
             on_e += p.energy[j as usize];

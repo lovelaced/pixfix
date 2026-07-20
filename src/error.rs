@@ -32,7 +32,9 @@ pub enum NormalizeError {
     #[error("invalid grid size {0}: must be >= 2")]
     InvalidGridSize(f32),
 
-    #[error("invalid grid phase ({x}, {y}): must be within the image and smaller than the grid size")]
+    #[error(
+        "invalid grid phase ({x}, {y}): must be within the image and smaller than the grid size"
+    )]
     InvalidPhase { x: u32, y: u32 },
 
     #[error("grid detection failed: {0}")]
@@ -80,7 +82,12 @@ pub fn exit_code(err: &NormalizeError) -> u8 {
         Io { .. } | ImageLoad { .. } => exit::INPUT_IO,
         OutputExists(_) => exit::OUTPUT_EXISTS,
         Config(_) | InvalidInput(_) => exit::USAGE,
-        Encode { .. } | InvalidGridSize(_) | InvalidPhase { .. } | GridDetection(_)
-        | ImageTooSmall { .. } | Palette(_) | Lospec(_) => exit::PROCESSING,
+        Encode { .. }
+        | InvalidGridSize(_)
+        | InvalidPhase { .. }
+        | GridDetection(_)
+        | ImageTooSmall { .. }
+        | Palette(_)
+        | Lospec(_) => exit::PROCESSING,
     }
 }

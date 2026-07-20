@@ -135,8 +135,16 @@ pub fn process_sheet(
 
     // Use the max processed tile dimensions for reassembly (rebased phases
     // can shift block counts by one between tiles).
-    let actual_tw = processed.iter().map(|t| t.image.width()).max().unwrap_or(tile_w);
-    let actual_th = processed.iter().map(|t| t.image.height()).max().unwrap_or(tile_h);
+    let actual_tw = processed
+        .iter()
+        .map(|t| t.image.width())
+        .max()
+        .unwrap_or(tile_w);
+    let actual_th = processed
+        .iter()
+        .map(|t| t.image.height())
+        .max()
+        .unwrap_or(tile_h);
 
     let sheet = assemble_sheet(&processed, actual_tw, actual_th, spacing, margin);
     Ok((sheet, processed, actual_tw, actual_th))
@@ -155,9 +163,7 @@ pub fn process_sheet_auto(
 
     info!(
         sprites = tiles.len(),
-        tile_w,
-        tile_h,
-        "Auto-detected sprites (uniform tile size)"
+        tile_w, tile_h, "Auto-detected sprites (uniform tile size)"
     );
 
     let (processed, out_tw, out_th) = if let Some(config) = pipeline_config {
@@ -178,7 +184,10 @@ pub fn process_sheet_auto(
             .collect();
         let processed = result?;
         let actual_tw = processed.first().map(|t| t.image.width()).unwrap_or(tile_w);
-        let actual_th = processed.first().map(|t| t.image.height()).unwrap_or(tile_h);
+        let actual_th = processed
+            .first()
+            .map(|t| t.image.height())
+            .unwrap_or(tile_h);
         (processed, actual_tw, actual_th)
     } else {
         (tiles, tile_w, tile_h)

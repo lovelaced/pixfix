@@ -291,13 +291,7 @@ pub fn remove_background(
 }
 
 /// Check if a pixel matches the background color within tolerance.
-pub fn is_bg_pixel(
-    image: &RgbaImage,
-    x: u32,
-    y: u32,
-    bg_oklab: Oklab,
-    tolerance: f32,
-) -> bool {
+pub fn is_bg_pixel(image: &RgbaImage, x: u32, y: u32, bg_oklab: Oklab, tolerance: f32) -> bool {
     let pixel = *image.get_pixel(x, y);
     if pixel[3] == 0 {
         return false; // Already transparent
@@ -320,9 +314,7 @@ pub fn detect_border_color(image: &RgbaImage, threshold: f32) -> Option<Rgba<u8>
 fn border_pixels(image: &RgbaImage) -> impl Iterator<Item = [u8; 4]> + '_ {
     let width = image.width();
     let height = image.height();
-    let top_bottom = (0..width).flat_map(move |x| {
-        [(x, 0), (x, height - 1)]
-    });
+    let top_bottom = (0..width).flat_map(move |x| [(x, 0), (x, height - 1)]);
     let sides = (1..height.saturating_sub(1)).flat_map(move |y| [(0, y), (width - 1, y)]);
     top_bottom
         .chain(sides)

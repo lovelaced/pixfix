@@ -32,10 +32,7 @@ pub fn run_tui(initial_path: Option<PathBuf>, config: PipelineConfig) -> Result<
     // 3. Enter alternate screen and enable raw mode
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    crossterm::execute!(
-        stdout,
-        crossterm::terminal::EnterAlternateScreen,
-    )?;
+    crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen,)?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
 

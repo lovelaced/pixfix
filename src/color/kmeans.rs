@@ -57,7 +57,9 @@ pub fn kmeans_weighted(
         };
     }
 
-    let k = config.k.clamp(pinned.len().min(config.k), points.len().max(pinned.len()));
+    let k = config
+        .k
+        .clamp(pinned.len().min(config.k), points.len().max(pinned.len()));
     let n_pinned = pinned.len().min(k);
     let mut rng = ChaCha8Rng::seed_from_u64(config.seed);
 

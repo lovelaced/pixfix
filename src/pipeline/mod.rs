@@ -12,7 +12,7 @@ use image::RgbaImage;
 use tracing::info;
 
 pub use aa_removal::AaRemovalConfig;
-pub use background::{BackgroundConfig, detect_border_color, is_bg_pixel};
+pub use background::{detect_border_color, is_bg_pixel, BackgroundConfig};
 pub use dither::{DitherConfig, DitherPair};
 pub use downscale::{DownscaleConfig, DownscaleMode};
 pub use grid::Grid;
@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn test_reduced_mode_defaults_to_integer_reupscale() {
-        let state = run_pipeline(quadrant_image(6), &base_config(DownscaleMode::MajorityVote))
-            .unwrap();
+        let state =
+            run_pipeline(quadrant_image(6), &base_config(DownscaleMode::MajorityVote)).unwrap();
         // 2x2 logical at pitch 6 -> 12x12 exact re-upscale, uniform blocks.
         assert_eq!((state.image.width(), state.image.height()), (12, 12));
         assert_eq!(*state.image.get_pixel(0, 0), Rgba([255, 0, 0, 255]));

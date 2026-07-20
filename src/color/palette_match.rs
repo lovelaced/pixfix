@@ -86,7 +86,10 @@ pub fn palette_to_oklab(palette: &[[u8; 3]]) -> Vec<Oklab> {
 
 /// Convert a palette of RGB colors to RGBA (fully opaque).
 pub fn palette_to_rgba(palette: &[[u8; 3]]) -> Vec<Rgba<u8>> {
-    palette.iter().map(|c| Rgba([c[0], c[1], c[2], 255])).collect()
+    palette
+        .iter()
+        .map(|c| Rgba([c[0], c[1], c[2], 255]))
+        .collect()
 }
 
 #[cfg(test)]

@@ -63,7 +63,16 @@ mod tests {
     fn test_fill_stops_at_walls() {
         // 5x5: border fillable, center 3x3 walled except its middle, which
         // must stay unreached (enclosed).
-        let wall = [(1u32, 1u32), (2, 1), (3, 1), (1, 2), (3, 2), (1, 3), (2, 3), (3, 3)];
+        let wall = [
+            (1u32, 1u32),
+            (2, 1),
+            (3, 1),
+            (1, 2),
+            (3, 2),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+        ];
         let mask = flood_fill_from_border(5, 5, |x, y| !wall.contains(&(x, y)));
         assert!(mask[0]);
         assert!(!mask[(2 * 5 + 2) as usize], "enclosed center must not fill");

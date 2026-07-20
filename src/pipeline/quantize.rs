@@ -79,7 +79,11 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
                 available.join(", ")
             ))
         })?;
-        info!(palette = pal.name, colors = pal.colors.len(), "Using predefined palette");
+        info!(
+            palette = pal.name,
+            colors = pal.colors.len(),
+            "Using predefined palette"
+        );
         (palette_to_oklab(pal.colors), palette_to_rgba(pal.colors))
     } else if let Some(ref custom) = config.custom_palette {
         // Mode 2: Custom palette
@@ -338,7 +342,12 @@ mod tests {
         let mut seed = 42u32;
         for p in img.pixels_mut() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            *p = Rgba([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255]);
+            *p = Rgba([
+                (seed >> 8) as u8,
+                (seed >> 16) as u8,
+                (seed >> 24) as u8,
+                255,
+            ]);
         }
 
         let run = |img: &RgbaImage| {

@@ -43,7 +43,15 @@ fn missing_explicit_config_exits_2() {
 #[test]
 fn conflicting_palette_sources_exit_2() {
     cmd()
-        .args(["process", "x.png", "y.png", "--palette", "pico-8", "--colors", "8"])
+        .args([
+            "process",
+            "x.png",
+            "y.png",
+            "--palette",
+            "pico-8",
+            "--colors",
+            "8",
+        ])
         .assert()
         .failure()
         .code(2);
@@ -136,7 +144,12 @@ fn jpeg_input_produces_png_and_no_partial_file() {
         .save(&jpg)
         .unwrap();
 
-    cmd().arg("process").arg(&jpg).arg("--quiet").assert().success();
+    cmd()
+        .arg("process")
+        .arg(&jpg)
+        .arg("--quiet")
+        .assert()
+        .success();
 
     assert!(
         dir.path().join("photo_normalized.png").exists(),
@@ -233,7 +246,10 @@ fn batch_partial_failure_exits_6_with_itemized_report() {
         .code(6);
 
     let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
-    assert_eq!(doc["summary"]["total"], 2, "case-insensitive .PNG must be picked up");
+    assert_eq!(
+        doc["summary"]["total"], 2,
+        "case-insensitive .PNG must be picked up"
+    );
     assert_eq!(doc["summary"]["succeeded"], 1);
     assert_eq!(doc["summary"]["failed"], 1);
     let files = doc["files"].as_array().unwrap();
@@ -274,12 +290,22 @@ fn low_confidence_noise_does_not_snap() {
     let mut seed = 0xC0FFEEu32;
     for p in img.pixels_mut() {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        *p = image::Rgba([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255]);
+        *p = image::Rgba([
+            (seed >> 8) as u8,
+            (seed >> 16) as u8,
+            (seed >> 24) as u8,
+            255,
+        ]);
     }
     let path = dir.path().join("noise.png");
     img.save(&path).unwrap();
 
-    let assert = cmd().arg("analyze").arg(&path).arg("--json").assert().success();
+    let assert = cmd()
+        .arg("analyze")
+        .arg(&path)
+        .arg("--json")
+        .assert()
+        .success();
     let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
     assert!(doc["grid"].is_null(), "noise must not get a grid");
     assert!(

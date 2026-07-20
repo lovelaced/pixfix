@@ -110,22 +110,24 @@ impl ProcessConfig {
         };
 
         let bg_color = match self.bg_color {
-            Some(ref hex) => Some(parse_hex_color(hex).map_err(|e| format!("background color: {}", e))?),
+            Some(ref hex) => {
+                Some(parse_hex_color(hex).map_err(|e| format!("background color: {}", e))?)
+            }
             None => None,
         };
 
         // Explicit dimensions take priority over scale.
-        let (output_width, output_height) = if self.output_width.is_some() || self.output_height.is_some() {
-            (self.output_width, self.output_height)
-        } else {
-            match self.output_scale {
-                Some(scale) if scale > 1 => (
-                    Some(original_width * scale),
-                    Some(original_height * scale),
-                ),
-                _ => (None, None),
-            }
-        };
+        let (output_width, output_height) =
+            if self.output_width.is_some() || self.output_height.is_some() {
+                (self.output_width, self.output_height)
+            } else {
+                match self.output_scale {
+                    Some(scale) if scale > 1 => {
+                        (Some(original_width * scale), Some(original_height * scale))
+                    }
+                    _ => (None, None),
+                }
+            };
 
         Ok(PipelineOptions {
             grid_size: self.grid_size,
@@ -284,7 +286,9 @@ fn build_gif_bytes(
     let mut buf = Cursor::new(Vec::new());
     {
         let mut encoder = GifEncoder::new(&mut buf);
-        encoder.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .map_err(|e| e.to_string())?;
         encoder.encode_frames(frames).map_err(|e| e.to_string())?;
     }
 
@@ -340,7 +344,10 @@ async fn open_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<I
 }
 
 #[tauri::command]
-async fn process(pc: ProcessConfig, state: State<'_, Mutex<AppState>>) -> Result<ProcessResult, String> {
+async fn process(
+    pc: ProcessConfig,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<ProcessResult, String> {
     let (original, my_gen) = {
         let mut st = state.lock();
         let original = st.original.clone().ok_or("No image loaded")?;
@@ -450,8 +457,7 @@ fn get_palette_colors(slug: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn load_palette_file(path: String) -> Result<Vec<String>, String> {
-    let colors = palettes::load_hex_file(std::path::Path::new(&path))
-        .map_err(|e| e.to_string())?;
+    let colors = palettes::load_hex_file(std::path::Path::new(&path)).map_err(|e| e.to_string())?;
     if colors.is_empty() {
         return Err("No valid hex colors found in file".to_string());
     }
@@ -541,7 +547,14 @@ async fn batch_process(
             };
             if let Some(filename) = filename {
                 let current = done.fetch_add(1, Ordering::Relaxed) + 1;
-                let _ = app.emit("batch-progress", BatchProgress { current, total, filename });
+                let _ = app.emit(
+                    "batch-progress",
+                    BatchProgress {
+                        current,
+                        total,
+                        filename,
+                    },
+                );
             }
         })
     })
@@ -635,8 +648,16 @@ async fn sheet_preview(
                 let sp = spacing.unwrap_or(0);
                 let mg = margin.unwrap_or(0);
                 let tiles = spritesheet::split_sheet(&original, tw, th, sp, mg);
-                let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-                let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+                let cols = if tiles.is_empty() {
+                    0
+                } else {
+                    tiles.iter().map(|t| t.col).max().unwrap() + 1
+                };
+                let rows = if tiles.is_empty() {
+                    0
+                } else {
+                    tiles.iter().map(|t| t.row).max().unwrap() + 1
+                };
                 Ok(SheetPreviewResult {
                     tile_count: tiles.len() as u32,
                     tile_width: tw,
@@ -649,8 +670,16 @@ async fn sheet_preview(
                 let auto_config = auto_split_config(separator_threshold, min_sprite_size, pad);
                 let (tiles, tw, th) = spritesheet::auto_split_sheet(&original, &auto_config)
                     .map_err(|e| e.to_string())?;
-                let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-                let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+                let cols = if tiles.is_empty() {
+                    0
+                } else {
+                    tiles.iter().map(|t| t.col).max().unwrap() + 1
+                };
+                let rows = if tiles.is_empty() {
+                    0
+                } else {
+                    tiles.iter().map(|t| t.row).max().unwrap() + 1
+                };
                 Ok(SheetPreviewResult {
                     tile_count: tiles.len() as u32,
                     tile_width: tw,
@@ -719,14 +748,20 @@ async fn sheet_process(
 
     let out_w = result.width();
     let out_h = result.height();
-    let cols = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.col).max().unwrap() + 1 };
-    let rows = if tiles.is_empty() { 0 } else { tiles.iter().map(|t| t.row).max().unwrap() + 1 };
+    let cols = if tiles.is_empty() {
+        0
+    } else {
+        tiles.iter().map(|t| t.col).max().unwrap() + 1
+    };
+    let rows = if tiles.is_empty() {
+        0
+    } else {
+        tiles.iter().map(|t| t.row).max().unwrap() + 1
+    };
     let tile_count = tiles.len() as u32;
 
-    let sheet_tiles: Vec<(u32, u32, RgbaImage)> = tiles
-        .into_iter()
-        .map(|t| (t.col, t.row, t.image))
-        .collect();
+    let sheet_tiles: Vec<(u32, u32, RgbaImage)> =
+        tiles.into_iter().map(|t| (t.col, t.row, t.image)).collect();
 
     let mut st = state.lock();
     // Sheet results supersede any in-flight single-image process run.
@@ -746,7 +781,10 @@ async fn sheet_process(
 }
 
 #[tauri::command]
-async fn sheet_save_tiles(output_dir: String, state: State<'_, Mutex<AppState>>) -> Result<u32, String> {
+async fn sheet_save_tiles(
+    output_dir: String,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<u32, String> {
     let st = state.lock();
     let tiles = st.sheet_tiles.as_ref().ok_or("No sheet tiles available")?;
 

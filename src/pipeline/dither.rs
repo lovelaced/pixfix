@@ -168,8 +168,7 @@ pub fn detect_dither_pairs(
                     n_partners += 1;
                 }
             }
-            let Some(&(b, _)) = partner_counts[..n_partners].iter().max_by_key(|&&(_, n)| n)
-            else {
+            let Some(&(b, _)) = partner_counts[..n_partners].iter().max_by_key(|&&(_, n)| n) else {
                 continue;
             };
 
@@ -213,17 +212,18 @@ pub fn detect_dither_pairs(
             })
         })
         .collect();
-    pairs.sort_by(|a, b| b.alternating.cmp(&a.alternating).then(a.a_rgb.cmp(&b.a_rgb)));
+    pairs.sort_by(|a, b| {
+        b.alternating
+            .cmp(&a.alternating)
+            .then(a.a_rgb.cmp(&b.a_rgb))
+    });
     pairs.truncate(config.max_pairs);
     pairs
 }
 
 /// Sample one representative pixel per block. Returns (blocks_w, blocks_h,
 /// row-major samples; None = transparent block).
-fn sample_blocks(
-    image: &RgbaImage,
-    grid: Option<&Grid>,
-) -> (u32, u32, Vec<Option<[u8; 3]>>) {
+fn sample_blocks(image: &RgbaImage, grid: Option<&Grid>) -> (u32, u32, Vec<Option<[u8; 3]>>) {
     match grid {
         Some(grid) => {
             let edges_x = grid.edges_x(image.width());
@@ -298,7 +298,11 @@ mod tests {
             8,
         );
         let pairs = detect(&img);
-        assert_eq!(pairs.len(), 1, "noisy checkerboard should merge into one pair");
+        assert_eq!(
+            pairs.len(),
+            1,
+            "noisy checkerboard should merge into one pair"
+        );
     }
 
     #[test]

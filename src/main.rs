@@ -149,7 +149,11 @@ fn resolved_overwrite(explicit: Option<bool>, config_file: &ConfigFile) -> bool 
     explicit.or(config_file.output.overwrite).unwrap_or(false)
 }
 
-fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter) -> Result<ExitCode> {
+fn run_process(
+    args: ProcessArgs,
+    config_file: &ConfigFile,
+    reporter: &Reporter,
+) -> Result<ExitCode> {
     let stdin_input = args.input.as_os_str() == "-";
     let stdout_output = args
         .output
@@ -158,8 +162,7 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter)
         .unwrap_or(false);
     if stdout_output && reporter.is_json() {
         return Err(NormalizeError::InvalidInput(
-            "--json needs stdout for the report; it cannot be combined with '-' output"
-                .to_string(),
+            "--json needs stdout for the report; it cannot be combined with '-' output".to_string(),
         ));
     }
     if stdin_input && args.output.is_none() {
@@ -290,7 +293,12 @@ fn run_analyze(
     };
 
     // Human output
-    reporter.info(format_args!("Image: {}x{} ({})", w, h, args.input.display()));
+    reporter.info(format_args!(
+        "Image: {}x{} ({})",
+        w,
+        h,
+        args.input.display()
+    ));
     if let Some(ref g) = report.grid {
         reporter.info(format_args!(
             "Grid: {:.3}x{:.3} px, phase ({:.1}, {:.1}), confidence {:.0}%",
@@ -358,7 +366,10 @@ fn run_batch_command(
 
     let opts = BatchOptions {
         overwrite: resolved_overwrite(args.overwrite_opt(), config_file),
-        suffix: args.suffix.clone().unwrap_or_else(|| "_normalized".to_string()),
+        suffix: args
+            .suffix
+            .clone()
+            .unwrap_or_else(|| "_normalized".to_string()),
         preserve_dirs: args.preserve_dirs,
         format: args.output_format,
     };
@@ -377,53 +388,63 @@ fn run_batch_command(
         bar
     };
 
-    let progress = |event: BatchEvent| {
-        match &event {
-            BatchEvent::Started { .. } => {
-                reporter.progress(&ProgressEvent::BatchStarted { total });
-            }
-            BatchEvent::FileDone { index, input, output } => {
-                bar.inc(1);
-                bar.set_message(
-                    input
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string(),
-                );
-                reporter.progress(&ProgressEvent::FileDone {
-                    index: *index,
-                    total,
-                    input: input.display().to_string(),
-                    output: Some(output.display().to_string()),
-                    status: FileStatus::Ok,
-                    error: None,
-                });
-            }
-            BatchEvent::FileSkipped { index, input, reason } => {
-                bar.inc(1);
-                reporter.progress(&ProgressEvent::FileDone {
-                    index: *index,
-                    total,
-                    input: input.display().to_string(),
-                    output: None,
-                    status: FileStatus::Skipped,
-                    error: Some(reason.clone()),
-                });
-            }
-            BatchEvent::FileFailed { index, input, error } => {
-                bar.inc(1);
-                reporter.progress(&ProgressEvent::FileDone {
-                    index: *index,
-                    total,
-                    input: input.display().to_string(),
-                    output: None,
-                    status: FileStatus::Failed,
-                    error: Some(error.clone()),
-                });
-            }
-            BatchEvent::Finished { .. } => bar.finish_and_clear(),
+    let progress = |event: BatchEvent| match &event {
+        BatchEvent::Started { .. } => {
+            reporter.progress(&ProgressEvent::BatchStarted { total });
         }
+        BatchEvent::FileDone {
+            index,
+            input,
+            output,
+        } => {
+            bar.inc(1);
+            bar.set_message(
+                input
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            reporter.progress(&ProgressEvent::FileDone {
+                index: *index,
+                total,
+                input: input.display().to_string(),
+                output: Some(output.display().to_string()),
+                status: FileStatus::Ok,
+                error: None,
+            });
+        }
+        BatchEvent::FileSkipped {
+            index,
+            input,
+            reason,
+        } => {
+            bar.inc(1);
+            reporter.progress(&ProgressEvent::FileDone {
+                index: *index,
+                total,
+                input: input.display().to_string(),
+                output: None,
+                status: FileStatus::Skipped,
+                error: Some(reason.clone()),
+            });
+        }
+        BatchEvent::FileFailed {
+            index,
+            input,
+            error,
+        } => {
+            bar.inc(1);
+            reporter.progress(&ProgressEvent::FileDone {
+                index: *index,
+                total,
+                input: input.display().to_string(),
+                output: None,
+                status: FileStatus::Failed,
+                error: Some(error.clone()),
+            });
+        }
+        BatchEvent::Finished { .. } => bar.finish_and_clear(),
     };
 
     let result =
@@ -651,7 +672,10 @@ fn run_palette_fetch(
 ) -> Result<ExitCode> {
     use normalize_pixelart::color::lospec;
 
-    reporter.info(format_args!("Fetching palette '{}' from Lospec...", args.slug));
+    reporter.info(format_args!(
+        "Fetching palette '{}' from Lospec...",
+        args.slug
+    ));
     let pal = lospec::fetch_lospec_palette(&args.slug, args.refresh)?;
 
     reporter.info(format_args!("{} ({} colors)", pal.name, pal.colors.len()));
@@ -719,7 +743,12 @@ fn run_palette_extract(
             seed: 0,
         },
     );
-    let medoids = weighted_medoids(&points, &weights, &result.assignments, result.centroids.len());
+    let medoids = weighted_medoids(
+        &points,
+        &weights,
+        &result.assignments,
+        result.centroids.len(),
+    );
 
     // Emit each cluster's medoid — a real image color — in sorted order so
     // repeated runs produce identical files.

@@ -72,10 +72,7 @@ fn is_autosplit_bg(pixel: Rgba<u8>, bg: &AutoSplitBg, tolerance: f32) -> bool {
 }
 
 /// Detect whether the sheet uses transparency or a solid background color.
-pub fn detect_autosplit_background(
-    image: &RgbaImage,
-    config: &AutoSplitConfig,
-) -> AutoSplitBg {
+pub fn detect_autosplit_background(image: &RgbaImage, config: &AutoSplitConfig) -> AutoSplitBg {
     // If explicit color, use it
     if let Some(rgb) = config.bg_color {
         let rgba = Rgba([rgb[0], rgb[1], rgb[2], 255]);
@@ -306,11 +303,7 @@ fn extract_cells(
         .map(|e| (e.max_rel_right - e.min_rel_left) as u32)
         .max()
         .unwrap();
-    let env_max_h = row_envelopes
-        .values()
-        .map(|e| e.max_h)
-        .max()
-        .unwrap();
+    let env_max_h = row_envelopes.values().map(|e| e.max_h).max().unwrap();
     let tile_w = env_max_w + pad * 2;
     let tile_h = env_max_h + pad * 2;
 
@@ -376,8 +369,10 @@ pub fn auto_split_sheet(
     let bg = detect_autosplit_background(image, config);
     info!(?bg, "Auto-split background detection");
 
-    let sep_rows = classify_separator_rows(image, &bg, config.tolerance, config.separator_threshold);
-    let sep_cols = classify_separator_cols(image, &bg, config.tolerance, config.separator_threshold);
+    let sep_rows =
+        classify_separator_rows(image, &bg, config.tolerance, config.separator_threshold);
+    let sep_cols =
+        classify_separator_cols(image, &bg, config.tolerance, config.separator_threshold);
 
     let row_bands = extract_bands(&sep_rows, config.min_sprite_size);
     let col_bands = extract_bands(&sep_cols, config.min_sprite_size);
@@ -417,12 +412,7 @@ pub fn auto_split_sheet(
         )));
     }
 
-    info!(
-        sprites = tiles.len(),
-        tile_w,
-        tile_h,
-        "Auto-split complete"
-    );
+    info!(sprites = tiles.len(), tile_w, tile_h, "Auto-split complete");
 
     Ok((tiles, tile_w, tile_h))
 }
@@ -494,7 +484,15 @@ mod tests {
             h: 10,
         };
         let bbox = tight_bbox(&img, region, &bg, 0.05).unwrap();
-        assert_eq!(bbox, BBox { x: 3, y: 4, w: 3, h: 2 });
+        assert_eq!(
+            bbox,
+            BBox {
+                x: 3,
+                y: 4,
+                w: 3,
+                h: 2
+            }
+        );
     }
 
     #[test]
