@@ -72,6 +72,8 @@ pub struct PipelineOptions {
     pub bg_border_threshold: Option<f32>,
     pub bg_color_tolerance: Option<f32>,
     pub bg_flood_fill: Option<bool>,
+    pub chroma_keys: Option<Vec<[u8; 3]>>,
+    pub chroma_tolerance: Option<f32>,
     // Output size
     pub output_width: Option<u32>,
     pub output_height: Option<u32>,
@@ -100,6 +102,8 @@ impl PipelineOptions {
             bg_border_threshold: self.bg_border_threshold.or(lower.bg_border_threshold),
             bg_color_tolerance: self.bg_color_tolerance.or(lower.bg_color_tolerance),
             bg_flood_fill: self.bg_flood_fill.or(lower.bg_flood_fill),
+            chroma_keys: self.chroma_keys.or(lower.chroma_keys),
+            chroma_tolerance: self.chroma_tolerance.or(lower.chroma_tolerance),
             output_width: self.output_width.or(lower.output_width),
             output_height: self.output_height.or(lower.output_height),
         }
@@ -193,6 +197,8 @@ impl PipelineOptions {
                 color_tolerance: self.bg_color_tolerance.unwrap_or(0.05),
                 flood_fill: self.bg_flood_fill.unwrap_or(true),
                 defringe: true,
+                chroma_keys: self.chroma_keys.unwrap_or_default(),
+                chroma_tolerance: self.chroma_tolerance.unwrap_or(0.05),
             },
             downscale: DownscaleConfig {
                 mode: self.downscale_mode.unwrap_or_default(),
@@ -241,6 +247,19 @@ impl crate::config::ConfigFile {
             .map(PaletteSource::Named)
             .or(self.quantize.colors.map(PaletteSource::AutoExtract));
 
+        let chroma_keys_parsed = match self.background.chroma_keys {
+            Some(ref keys) => {
+                let mut parsed = Vec::with_capacity(keys.len());
+                for hex in keys {
+                    parsed.push(crate::config::parse_hex_color(hex).map_err(|e| {
+                        NormalizeError::Config(format!("config file background.chroma_keys: {}", e))
+                    })?);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+
         Ok(PipelineOptions {
             grid_size: self.grid.size,
             grid_phase,
@@ -262,6 +281,8 @@ impl crate::config::ConfigFile {
             bg_border_threshold: self.background.border_threshold,
             bg_color_tolerance: self.background.color_tolerance,
             bg_flood_fill: self.background.flood_fill,
+            chroma_keys: chroma_keys_parsed,
+            chroma_tolerance: self.background.chroma_tolerance,
             output_width: None,
             output_height: None,
         })

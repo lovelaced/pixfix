@@ -284,6 +284,47 @@ fn fractional_pitch_detected_end_to_end() {
 }
 
 #[test]
+fn chroma_key_removes_color_everywhere() {
+    let dir = TempDir::new().unwrap();
+    // Sprite with an interior magenta region that border flood-fill could
+    // never reach.
+    let mut img = common::render_at_pitch(8, 4.0, 0.0);
+    for y in 12..20 {
+        for x in 12..20 {
+            img.put_pixel(x, y, image::Rgba([255, 0, 255, 255]));
+        }
+    }
+    let input = dir.path().join("in.png");
+    img.save(&input).unwrap();
+    let output = dir.path().join("out.png");
+
+    cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(&output)
+        .args(["--chroma-key", "FF00FF", "--no-quantize", "--quiet"])
+        .assert()
+        .success();
+
+    let out = image::open(&output).unwrap().to_rgba8();
+    assert_eq!(
+        out.get_pixel(15, 15)[3],
+        0,
+        "keyed interior must be transparent"
+    );
+    assert_ne!(out.get_pixel(2, 2)[3], 0, "unkeyed pixels stay opaque");
+}
+
+#[test]
+fn chroma_tolerance_requires_chroma_key() {
+    cmd()
+        .args(["process", "x.png", "y.png", "--chroma-tolerance", "0.1"])
+        .assert()
+        .failure()
+        .code(2);
+}
+
+#[test]
 fn low_confidence_noise_does_not_snap() {
     let dir = TempDir::new().unwrap();
     let mut img = image::RgbaImage::new(64, 64);

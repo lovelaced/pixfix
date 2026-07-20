@@ -24,6 +24,12 @@ pub struct BackgroundConfig {
     /// Absorb the 1px AA fringe between background and sprite into the
     /// mask (pixels that interpolate between the two).
     pub defringe: bool,
+    /// Chroma keys: colors removed globally (everywhere in the image, no
+    /// flood fill, no border detection) within `chroma_tolerance`. Runs
+    /// independently of `enabled` and combines with it.
+    pub chroma_keys: Vec<[u8; 3]>,
+    /// OKLAB match tolerance for chroma keys.
+    pub chroma_tolerance: f32,
 }
 
 impl Default for BackgroundConfig {
@@ -35,6 +41,8 @@ impl Default for BackgroundConfig {
             color_tolerance: 0.05,
             flood_fill: true,
             defringe: true,
+            chroma_keys: Vec::new(),
+            chroma_tolerance: 0.05,
         }
     }
 }
@@ -175,7 +183,7 @@ pub fn build_bg_mask(
     };
 
     if config.defringe {
-        defringe_pass(image, bg, &mut mask);
+        defringe_pass(image, bg.center, &mut mask);
     }
 
     mask
@@ -184,7 +192,7 @@ pub fn build_bg_mask(
 /// One dilation step: an unmasked opaque pixel 4-adjacent to the mask joins
 /// it when its color lies between the background and the opposite-side
 /// (sprite) neighbor — i.e., it is a blend of the two.
-fn defringe_pass(image: &RgbaImage, bg: &DetectedBackground, mask: &mut [bool]) {
+fn defringe_pass(image: &RgbaImage, center: Oklab, mask: &mut [bool]) {
     let width = image.width();
     let height = image.height();
     let mut additions = Vec::new();
@@ -219,7 +227,7 @@ fn defringe_pass(image: &RgbaImage, bg: &DetectedBackground, mask: &mut [bool]) 
                 if sprite[3] == 0 || mask[(fy as u32 * width + fx as u32) as usize] {
                     continue;
                 }
-                if is_between_oklab(p_ok, bg.center, rgba_to_oklab(sprite), 0.5) {
+                if is_between_oklab(p_ok, center, rgba_to_oklab(sprite), 0.5) {
                     additions.push(idx);
                     break;
                 }
@@ -230,6 +238,53 @@ fn defringe_pass(image: &RgbaImage, bg: &DetectedBackground, mask: &mut [bool]) 
     for idx in additions {
         mask[idx] = true;
     }
+}
+
+/// Build a chroma-key mask: every pixel within `tolerance` of any key is
+/// marked, globally — no flood fill, no border detection. With `defringe`,
+/// one dilation per key absorbs the AA fringe around keyed regions.
+pub fn build_chroma_mask(
+    image: &RgbaImage,
+    keys: &[[u8; 3]],
+    tolerance: f32,
+    defringe: bool,
+) -> Vec<bool> {
+    let width = image.width();
+    let height = image.height();
+    let mut mask = vec![false; (width * height) as usize];
+    if keys.is_empty() {
+        return mask;
+    }
+
+    let key_oklabs: Vec<Oklab> = keys
+        .iter()
+        .map(|k| rgba_to_oklab(Rgba([k[0], k[1], k[2], 255])))
+        .collect();
+
+    for y in 0..height {
+        for x in 0..width {
+            let p = *image.get_pixel(x, y);
+            if p[3] == 0 {
+                mask[(y * width + x) as usize] = true;
+                continue;
+            }
+            let ok = rgba_to_oklab(p);
+            if key_oklabs
+                .iter()
+                .any(|k| oklab_distance(ok, *k) <= tolerance)
+            {
+                mask[(y * width + x) as usize] = true;
+            }
+        }
+    }
+
+    if defringe {
+        for key in &key_oklabs {
+            defringe_pass(image, *key, &mut mask);
+        }
+    }
+
+    mask
 }
 
 /// Clear masked pixels to transparent. Returns the count cleared.
@@ -479,6 +534,41 @@ mod tests {
             }
         }
         assert!(detect_background_color(&img, &BackgroundConfig::default()).is_none());
+    }
+
+    #[test]
+    fn test_chroma_mask_multiple_keys_global() {
+        // Magenta and green keys removed everywhere — including regions not
+        // connected to the border — while other colors survive.
+        let magenta = Rgba([255, 0, 255, 255]);
+        let green = Rgba([0, 255, 0, 255]);
+        let red = Rgba([200, 30, 30, 255]);
+        let mut img = RgbaImage::from_pixel(6, 6, red);
+        img.put_pixel(2, 2, magenta); // interior, not border-connected
+        img.put_pixel(3, 3, green);
+        img.put_pixel(0, 0, magenta);
+
+        let mask = build_chroma_mask(&img, &[[255, 0, 255], [0, 255, 0]], 0.05, false);
+        assert!(mask[(2 * 6 + 2) as usize], "interior magenta keyed");
+        assert!(mask[(3 * 6 + 3) as usize], "interior green keyed");
+        assert!(mask[0], "border magenta keyed");
+        assert!(!mask[1], "red must survive");
+
+        let mut cleared = img.clone();
+        let removed = apply_bg_mask(&mut cleared, &mask);
+        assert_eq!(removed, 3);
+        assert_eq!(cleared.get_pixel(2, 2)[3], 0);
+        assert_eq!(*cleared.get_pixel(1, 1), red);
+    }
+
+    #[test]
+    fn test_chroma_tolerance_matches_near_colors() {
+        let near_key = Rgba([250, 5, 250, 255]); // close to pure magenta
+        let img = RgbaImage::from_pixel(2, 2, near_key);
+        let tight = build_chroma_mask(&img, &[[255, 0, 255]], 0.005, false);
+        let loose = build_chroma_mask(&img, &[[255, 0, 255]], 0.08, false);
+        assert!(!tight[0], "tight tolerance must not match");
+        assert!(loose[0], "loose tolerance must match");
     }
 
     #[test]

@@ -190,6 +190,16 @@ pub struct PipelineFlags {
     /// Use global replacement instead of flood-fill (removes interior bg too)
     #[arg(long, overrides_with = "flood_fill")]
     pub no_flood_fill: bool,
+
+    // --- Chroma keying ---
+    /// Remove this color everywhere in the image (green-screen style; no
+    /// border detection, no flood fill). Repeat for multiple keys.
+    #[arg(long, value_parser = parse_hex_color_arg)]
+    pub chroma_key: Vec<[u8; 3]>,
+
+    /// OKLAB match tolerance for chroma keys [default: 0.05]
+    #[arg(long, requires = "chroma_key")]
+    pub chroma_tolerance: Option<f32>,
 }
 
 impl PipelineFlags {
@@ -246,6 +256,8 @@ impl PipelineFlags {
             bg_border_threshold: self.bg_threshold,
             bg_color_tolerance: self.bg_tolerance,
             bg_flood_fill: self.flood_fill_enabled(),
+            chroma_keys: (!self.chroma_key.is_empty()).then(|| self.chroma_key.clone()),
+            chroma_tolerance: self.chroma_tolerance,
             output_width: None,
             output_height: None,
         })

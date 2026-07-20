@@ -176,9 +176,11 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
     // fringe is genuinely 1px wide. Nothing is cleared yet — the mask rides
     // through grid normalization (masked pixels don't vote) and is applied
     // afterwards, so fringes can't get baked into solid halo blocks.
+    // Chroma keys build their own global mask and combine with it.
+    let mut removal_mask: Option<Vec<bool>> = None;
     if config.background.enabled {
         if let Some(bg) = background::resolve_background(&state.image, &config.background) {
-            state.bg_mask = Some(background::build_bg_mask(
+            removal_mask = Some(background::build_bg_mask(
                 &state.image,
                 &bg,
                 &config.background,
@@ -189,6 +191,24 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
             info!("No dominant border color detected, skipping background removal");
         }
     }
+    if !config.background.chroma_keys.is_empty() {
+        let chroma = background::build_chroma_mask(
+            &state.image,
+            &config.background.chroma_keys,
+            config.background.chroma_tolerance,
+            config.background.defringe,
+        );
+        removal_mask = Some(match removal_mask {
+            Some(mut m) => {
+                for (a, b) in m.iter_mut().zip(chroma) {
+                    *a |= b;
+                }
+                m
+            }
+            None => chroma,
+        });
+    }
+    state.bg_mask = removal_mask;
 
     // Stage 4: Grid normalization (mask-aware)
     let used_snap_mode = config.downscale.mode == DownscaleMode::Snap;

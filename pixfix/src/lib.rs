@@ -75,6 +75,8 @@ struct ProcessConfig {
     no_quantize: bool,
     bg_tolerance: f32,
     flood_fill: bool,
+    #[serde(default)]
+    chroma_key: Option<String>,
     output_scale: Option<u32>,
     output_width: Option<u32>,
     output_height: Option<u32>,
@@ -116,6 +118,13 @@ impl ProcessConfig {
             None => None,
         };
 
+        let chroma_keys_parsed = match self.chroma_key {
+            Some(ref hex) if !hex.trim().is_empty() => Some(vec![
+                parse_hex_color(hex).map_err(|e| format!("chroma key: {}", e))?
+            ]),
+            _ => None,
+        };
+
         // Explicit dimensions take priority over scale.
         let (output_width, output_height) =
             if self.output_width.is_some() || self.output_height.is_some() {
@@ -152,6 +161,8 @@ impl ProcessConfig {
             bg_border_threshold: self.border_threshold,
             bg_color_tolerance: Some(self.bg_tolerance),
             bg_flood_fill: Some(self.flood_fill),
+            chroma_keys: chroma_keys_parsed,
+            chroma_tolerance: None,
             output_width,
             output_height,
         })

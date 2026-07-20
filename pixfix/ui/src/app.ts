@@ -102,6 +102,7 @@ interface ProcessConfig {
   borderThreshold: number | null;
   bgTolerance: number;
   floodFill: boolean;
+  chromaKey: string | null;
   outputScale: number | null;
   outputWidth: number | null;
   outputHeight: number | null;
@@ -129,6 +130,7 @@ interface AppConfig {
   borderThreshold: number | null;
   bgTolerance: number;
   floodFill: boolean;
+  chromaKey: string | null;
   outputScale: number | null;
   outputWidth: number | null;
   outputHeight: number | null;
@@ -206,6 +208,7 @@ const state: AppState = {
     noQuantize: false,
     removeBg: false,
     bgColor: null,
+    chromaKey: null,
     borderThreshold: null,
     bgTolerance: 0.05,
     floodFill: true,
@@ -379,6 +382,12 @@ function getSettings(): SettingEntry[] {
       value: c.floodFill ? 'on' : 'off',
       help: 'On: only remove connected background from edges. Off: remove matching color everywhere.',
       changed: !c.floodFill,
+    },
+    {
+      key: 'chromaKey', label: 'Chroma Key',
+      value: c.chromaKey === null ? 'off' : c.chromaKey,
+      help: 'Green-screen style removal: this exact color becomes transparent everywhere in the image, independent of background detection.',
+      changed: c.chromaKey !== null,
     },
     { section: 'Output' },
     {
@@ -637,7 +646,7 @@ const SELECT_SETTINGS = ['downscaleMode', 'paletteName'];
 // Settings that are boolean toggles
 const BOOLEAN_SETTINGS = ['removeBg', 'floodFill', 'noGridDetect', 'noQuantize'];
 // Settings that require Enter-to-edit (text/numeric input)
-const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
+const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'chromaKey', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
 // Settings that open a file dialog instead of editing
 const FILE_SETTINGS = ['paletteFile'];
 // Nullable settings — can be turned off (null) with a clear button
@@ -810,6 +819,10 @@ function renderInlineInput(key: string): string {
       const val = c.bgColor ?? '';
       return `<input class="setting-inline-input" type="text" value="${escapeHtml(val)}" placeholder="auto (#RRGGBB)" data-key="${key}">`;
     }
+    case 'chromaKey': {
+      const val = c.chromaKey ?? '';
+      return `<input class="setting-inline-input" type="text" value="${escapeHtml(val)}" placeholder="off (#RRGGBB)" data-key="${key}">`;
+    }
     case 'borderThreshold': {
       const val = c.borderThreshold === null ? '' : c.borderThreshold.toFixed(2);
       return `<input class="setting-inline-input" type="text" value="${val}" placeholder="0.40" data-key="${key}">`;
@@ -890,6 +903,7 @@ function clearSetting(key: string): void {
       }
       break;
     case 'bgColor': c.bgColor = null; break;
+    case 'chromaKey': c.chromaKey = null; break;
     case 'borderThreshold': c.borderThreshold = null; break;
     case 'outputScale': c.outputScale = null; break;
     case 'outputWidth': c.outputWidth = null; break;
@@ -964,6 +978,16 @@ function commitEdit(key: string, rawValue: string): void {
         const hex = val.startsWith('#') ? val : '#' + val;
         if (/^#[0-9A-Fa-f]{6}$/.test(hex)) {
           c.bgColor = hex.toUpperCase();
+        }
+      }
+      break;
+    case 'chromaKey':
+      if (val === '' || val === 'off') {
+        c.chromaKey = null;
+      } else {
+        const chromaHex = val.startsWith('#') ? val : '#' + val;
+        if (/^#[0-9A-Fa-f]{6}$/.test(chromaHex)) {
+          c.chromaKey = chromaHex.toUpperCase();
         }
       }
       break;
@@ -1183,6 +1207,7 @@ function buildProcessConfig(): ProcessConfig {
     borderThreshold: c.borderThreshold,
     bgTolerance: c.bgTolerance,
     floodFill: c.floodFill,
+    chromaKey: c.chromaKey,
     outputScale: c.outputScale,
     outputWidth: c.outputWidth,
     outputHeight: c.outputHeight,

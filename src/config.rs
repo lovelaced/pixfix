@@ -50,6 +50,8 @@ pub struct BackgroundFileConfig {
     pub border_threshold: Option<f32>,
     pub color_tolerance: Option<f32>,
     pub flood_fill: Option<bool>,
+    pub chroma_keys: Option<Vec<String>>,
+    pub chroma_tolerance: Option<f32>,
 }
 
 #[derive(Debug, Deserialize, Default)]
