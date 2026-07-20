@@ -1,0 +1,289 @@
+//! End-to-end CLI integration tests: exit codes, JSON contract, piping,
+//! naming, batch semantics, determinism.
+
+mod common;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use tempfile::TempDir;
+
+fn cmd() -> Command {
+    let mut c = Command::cargo_bin("normalize-pixelart").unwrap();
+    // Tests must not pick up a developer's cwd config file.
+    c.arg("--no-config");
+    c
+}
+
+#[test]
+fn help_and_version() {
+    cmd().arg("--help").assert().success();
+    cmd().arg("--version").assert().success();
+}
+
+#[test]
+fn missing_input_exits_3() {
+    let dir = TempDir::new().unwrap();
+    cmd()
+        .args(["process", "/definitely/not/here.png"])
+        .arg(dir.path().join("out.png"))
+        .assert()
+        .failure()
+        .code(3);
+}
+
+#[test]
+fn missing_explicit_config_exits_2() {
+    let mut c = Command::cargo_bin("normalize-pixelart").unwrap();
+    c.args(["process", "x.png", "y.png", "--config", "/nope.toml"])
+        .assert()
+        .failure()
+        .code(2);
+}
+
+#[test]
+fn conflicting_palette_sources_exit_2() {
+    cmd()
+        .args(["process", "x.png", "y.png", "--palette", "pico-8", "--colors", "8"])
+        .assert()
+        .failure()
+        .code(2);
+}
+
+#[test]
+fn existing_output_exits_5() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let output = dir.path().join("out.png");
+    std::fs::write(&output, b"occupied").unwrap();
+    cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(&output)
+        .assert()
+        .failure()
+        .code(5);
+    // And the existing file was not clobbered.
+    assert_eq!(std::fs::read(&output).unwrap(), b"occupied");
+}
+
+#[test]
+fn quiet_success_prints_nothing() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(dir.path().join("out.png"))
+        .arg("--quiet")
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn process_json_contract() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let assert = cmd()
+        .arg("process")
+        .arg(&input)
+        .arg(dir.path().join("out.png"))
+        .args(["--json", "--colors", "6", "--seed", "7"])
+        .assert()
+        .success();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&assert.get_output().stdout).expect("stdout is one JSON document");
+    let grid = &doc["grid"];
+    assert_eq!(grid["pitch_x"], 4.0);
+    assert_eq!(grid["source"], "detected");
+    assert!(grid["confidence"].as_f64().unwrap() > 0.3);
+    assert_eq!(doc["logical_size"], serde_json::json!([8, 8]));
+    assert_eq!(doc["palette"], "auto:6");
+    assert!(doc["colors_after"].as_u64().unwrap() <= 6);
+    assert!(doc["duration_ms"].is_u64());
+    // Stable schema: keys exist even when null.
+    assert!(doc.get("bg_color").is_some());
+    assert!(doc.get("grid_best_guess").is_some());
+}
+
+#[test]
+fn analyze_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+    let assert = cmd()
+        .arg("analyze")
+        .arg(&input)
+        .arg("--json")
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["grid"]["pitch_x"], 4.0);
+    assert!(doc["unique_colors"].as_u64().unwrap() >= 2);
+    let after = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(before, after, "analyze must not create files");
+}
+
+#[test]
+fn jpeg_input_produces_png_and_no_partial_file() {
+    let dir = TempDir::new().unwrap();
+    let img = common::render_at_pitch(8, 4.0, 0.0);
+    let jpg = dir.path().join("photo.jpg");
+    image::DynamicImage::ImageRgba8(img)
+        .to_rgb8()
+        .save(&jpg)
+        .unwrap();
+
+    cmd().arg("process").arg(&jpg).arg("--quiet").assert().success();
+
+    assert!(
+        dir.path().join("photo_normalized.png").exists(),
+        "derived output must be .png"
+    );
+    assert!(
+        !dir.path().join("photo_normalized.jpg").exists(),
+        "no jpg output may be derived from the input extension"
+    );
+}
+
+#[test]
+fn stdin_stdout_roundtrip() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let bytes = std::fs::read(&input).unwrap();
+
+    let assert = cmd()
+        .args(["process", "-", "-", "--quiet"])
+        .write_stdin(bytes)
+        .assert()
+        .success();
+    let out = &assert.get_output().stdout;
+    let decoded = image::load_from_memory(out).expect("stdout is a decodable image");
+    assert_eq!(decoded.width(), 32);
+}
+
+#[test]
+fn seeded_runs_are_byte_identical() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 12, 4.0);
+    let out1 = dir.path().join("a.png");
+    let out2 = dir.path().join("b.png");
+    for out in [&out1, &out2] {
+        cmd()
+            .arg("process")
+            .arg(&input)
+            .arg(out)
+            .args(["--colors", "4", "--seed", "42", "--quiet"])
+            .assert()
+            .success();
+    }
+    assert_eq!(
+        std::fs::read(&out1).unwrap(),
+        std::fs::read(&out2).unwrap(),
+        "same input + seed must produce identical bytes"
+    );
+}
+
+#[test]
+fn batch_collision_rejected_and_preserve_dirs_resolves() {
+    let dir = TempDir::new().unwrap();
+    for sub in ["a", "b"] {
+        std::fs::create_dir_all(dir.path().join("in").join(sub)).unwrap();
+        common::write_test_image(&dir.path().join("in").join(sub), "x.png", 8, 4.0);
+    }
+    let out = dir.path().join("out");
+    let pattern = format!("{}/in/**/*.png", dir.path().display());
+
+    cmd()
+        .args(["batch", &pattern])
+        .arg(&out)
+        .arg("--quiet")
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("collision"));
+
+    cmd()
+        .args(["batch", &pattern])
+        .arg(&out)
+        .args(["--preserve-dirs", "--quiet"])
+        .assert()
+        .success();
+    assert!(out.join("a/x_normalized.png").exists());
+    assert!(out.join("b/x_normalized.png").exists());
+}
+
+#[test]
+fn batch_partial_failure_exits_6_with_itemized_report() {
+    let dir = TempDir::new().unwrap();
+    let ind = dir.path().join("in");
+    std::fs::create_dir_all(&ind).unwrap();
+    common::write_test_image(&ind, "good.png", 8, 4.0);
+    std::fs::write(ind.join("bad.PNG"), b"not an image").unwrap();
+
+    let assert = cmd()
+        .arg("batch")
+        .arg(&ind)
+        .arg(dir.path().join("out"))
+        .arg("--json")
+        .assert()
+        .failure()
+        .code(6);
+
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["summary"]["total"], 2, "case-insensitive .PNG must be picked up");
+    assert_eq!(doc["summary"]["succeeded"], 1);
+    assert_eq!(doc["summary"]["failed"], 1);
+    let files = doc["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "every file must be itemized");
+    assert!(files.iter().any(|f| f["status"] == "ok"));
+    assert!(files
+        .iter()
+        .any(|f| f["status"] == "failed" && f["error"].is_string()));
+}
+
+#[test]
+fn fractional_pitch_detected_end_to_end() {
+    let dir = TempDir::new().unwrap();
+    let pitch = 128.0 / 12.0;
+    let path = dir.path().join("frac.png");
+    common::render_at_pitch(12, pitch, 0.0).save(&path).unwrap();
+
+    let assert = cmd()
+        .arg("analyze")
+        .arg(&path)
+        .arg("--json")
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    let detected = doc["grid"]["pitch_x"].as_f64().expect("grid detected");
+    assert!(
+        (detected - pitch).abs() < 0.05,
+        "expected pitch ~{:.3}, got {:.3}",
+        pitch,
+        detected
+    );
+}
+
+#[test]
+fn low_confidence_noise_does_not_snap() {
+    let dir = TempDir::new().unwrap();
+    let mut img = image::RgbaImage::new(64, 64);
+    let mut seed = 0xC0FFEEu32;
+    for p in img.pixels_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *p = image::Rgba([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255]);
+    }
+    let path = dir.path().join("noise.png");
+    img.save(&path).unwrap();
+
+    let assert = cmd().arg("analyze").arg(&path).arg("--json").assert().success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert!(doc["grid"].is_null(), "noise must not get a grid");
+    assert!(
+        doc["grid_best_guess"].is_object(),
+        "but a best guess is reported"
+    );
+}
