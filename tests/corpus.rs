@@ -33,7 +33,11 @@ fn narrowboat_detects_2px_render_quantum() {
         "pitch_x {} drifted from the known 2px quantum",
         grid.pitch_x
     );
-    assert!((grid.pitch_y - 2.0).abs() < 0.05, "pitch_y {}", grid.pitch_y);
+    assert!(
+        (grid.pitch_y - 2.0).abs() < 0.05,
+        "pitch_y {}",
+        grid.pitch_y
+    );
     let confidence = state.diagnostics.grid_confidence.unwrap();
     assert!(
         (0.30..=0.60).contains(&confidence),
