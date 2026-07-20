@@ -1,244 +1,13 @@
-//! Sprite sheet processing: split, normalize, and reassemble.
+//! Auto-split: detect sprites in AI-generated sheets with uneven spacing.
 
-use std::collections::VecDeque;
-
-use crate::error::{NormalizeError, Result};
-use image::{GenericImageView, Rgba, RgbaImage};
-use rayon::prelude::*;
+use image::{Rgba, RgbaImage};
 use tracing::info;
 
+use super::Tile;
 use crate::color::oklab::{oklab_distance, rgba_to_oklab};
-use crate::pipeline::{
-    detect_border_color, grid_detect, run_pipeline, Grid, PipelineConfig, PipelineState,
-};
-
-/// A tile extracted from a sprite sheet.
-pub struct Tile {
-    /// Column index in the grid.
-    pub col: u32,
-    /// Row index in the grid.
-    pub row: u32,
-    /// Sheet coordinates of this tile's top-left pixel — needed to rebase
-    /// the sheet-level grid phase into tile-local coordinates.
-    pub origin_x: i32,
-    pub origin_y: i32,
-    /// The tile image.
-    pub image: RgbaImage,
-}
-
-/// Split a sprite sheet into individual tiles on a regular grid.
-///
-/// - `tile_w`, `tile_h`: dimensions of each tile
-/// - `spacing`: gap between tiles (in pixels)
-/// - `margin`: border around the entire sheet (in pixels)
-pub fn split_sheet(
-    image: &RgbaImage,
-    tile_w: u32,
-    tile_h: u32,
-    spacing: u32,
-    margin: u32,
-) -> Vec<Tile> {
-    let (img_w, img_h) = image.dimensions();
-    let mut tiles = Vec::new();
-
-    let mut y = margin;
-    let mut row = 0;
-    while y + tile_h <= img_h {
-        let mut x = margin;
-        let mut col = 0;
-        while x + tile_w <= img_w {
-            let tile_img = image.view(x, y, tile_w, tile_h).to_image();
-            tiles.push(Tile {
-                col,
-                row,
-                origin_x: x as i32,
-                origin_y: y as i32,
-                image: tile_img,
-            });
-            x += tile_w + spacing;
-            col += 1;
-        }
-        y += tile_h + spacing;
-        row += 1;
-    }
-
-    info!(
-        tiles = tiles.len(),
-        cols = if tiles.is_empty() { 0 } else { tiles.last().unwrap().col + 1 },
-        rows = row,
-        tile_w,
-        tile_h,
-        "Split sprite sheet into tiles"
-    );
-
-    tiles
-}
-
-/// Reassemble tiles into a sprite sheet.
-///
-/// Tiles are placed on a regular grid based on their (col, row) indices.
-/// The output background is fully transparent.
-pub fn assemble_sheet(
-    tiles: &[Tile],
-    tile_w: u32,
-    tile_h: u32,
-    spacing: u32,
-    margin: u32,
-) -> RgbaImage {
-    if tiles.is_empty() {
-        return RgbaImage::new(0, 0);
-    }
-
-    let max_col = tiles.iter().map(|t| t.col).max().unwrap_or(0);
-    let max_row = tiles.iter().map(|t| t.row).max().unwrap_or(0);
-
-    let cols = max_col + 1;
-    let rows = max_row + 1;
-
-    let out_w = margin * 2 + cols * tile_w + (cols.saturating_sub(1)) * spacing;
-    let out_h = margin * 2 + rows * tile_h + (rows.saturating_sub(1)) * spacing;
-
-    let mut output = RgbaImage::from_pixel(out_w, out_h, Rgba([0, 0, 0, 0]));
-
-    for tile in tiles {
-        let x = margin + tile.col * (tile_w + spacing);
-        let y = margin + tile.row * (tile_h + spacing);
-
-        // Copy tile pixels into the output
-        for ty in 0..tile.image.height().min(tile_h) {
-            for tx in 0..tile.image.width().min(tile_w) {
-                let px = x + tx;
-                let py = y + ty;
-                if px < out_w && py < out_h {
-                    output.put_pixel(px, py, *tile.image.get_pixel(tx, ty));
-                }
-            }
-        }
-    }
-
-    info!(
-        width = out_w,
-        height = out_h,
-        cols,
-        rows,
-        "Assembled sprite sheet"
-    );
-
-    output
-}
-
-/// Build a tile-safe pipeline config plus the sheet-level grid.
-///
-/// - Detects the grid once on the full sheet for consistency across tiles;
-///   each tile then gets the grid REBASED to its own origin, so margins and
-///   spacing that aren't a multiple of the pitch no longer shift every
-///   tile's phase.
-/// - Clears output dimensions (those apply to the sheet, not tiles).
-fn make_tile_config(image: &RgbaImage, config: &PipelineConfig) -> (PipelineConfig, Option<Grid>) {
-    let mut tc = config.clone();
-
-    let sheet_grid = if tc.grid.override_grid.is_some() {
-        tc.grid.override_grid
-    } else if !tc.grid.skip || tc.grid.override_size.is_some() {
-        let mut temp = PipelineState::new(image.clone());
-        match grid_detect::detect_grid(&mut temp, &tc.grid) {
-            Ok(()) => temp.grid,
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-
-    // Tiles must not re-detect; they get an explicit per-tile override (or
-    // no grid processing at all when sheet detection declined).
-    tc.grid.skip = true;
-    tc.grid.override_size = None;
-    tc.grid.override_phase = None;
-    tc.grid.override_grid = None;
-
-    // Output dimensions are sheet-level; individual tiles should stay at their
-    // post-pipeline resolution so reassembly works correctly.
-    tc.output_width = None;
-    tc.output_height = None;
-
-    (tc, sheet_grid)
-}
-
-/// Per-tile pipeline config: the sheet grid rebased into tile coordinates.
-fn config_for_tile(base: &PipelineConfig, sheet_grid: Option<Grid>, tile: &Tile) -> PipelineConfig {
-    let mut tc = base.clone();
-    tc.grid.override_grid = sheet_grid.map(|g| g.rebase(tile.origin_x, tile.origin_y));
-    tc
-}
-
-/// Split a sprite sheet → normalize each tile → reassemble.
-///
-/// Grid detection runs once on the full sheet for consistency, then each tile
-/// is processed through the pipeline in parallel with the same grid settings.
-///
-/// Returns `(assembled_sheet, processed_tiles, actual_tile_w, actual_tile_h)`.
-pub fn process_sheet(
-    image: &RgbaImage,
-    tile_w: u32,
-    tile_h: u32,
-    spacing: u32,
-    margin: u32,
-    config: &PipelineConfig,
-) -> Result<(RgbaImage, Vec<Tile>, u32, u32)> {
-    let tiles = split_sheet(image, tile_w, tile_h, spacing, margin);
-
-    if tiles.is_empty() {
-        return Err(NormalizeError::InvalidInput(format!(
-            "no tiles found in {}x{} image with tile size {}x{}, spacing {}, margin {}",
-            image.width(),
-            image.height(),
-            tile_w,
-            tile_h,
-            spacing,
-            margin
-        )));
-    }
-
-    let (tile_config, sheet_grid) = make_tile_config(image, config);
-
-    eprintln!(
-        "Processing {} tiles ({}x{} each, grid={:?})...",
-        tiles.len(),
-        tile_w,
-        tile_h,
-        sheet_grid,
-    );
-
-    // Process each tile through the pipeline in parallel
-    let processed: Result<Vec<Tile>> = tiles
-        .into_par_iter()
-        .map(|tile| {
-            let tc = config_for_tile(&tile_config, sheet_grid, &tile);
-            let state = run_pipeline(tile.image, &tc)?;
-            Ok(Tile {
-                col: tile.col,
-                row: tile.row,
-                origin_x: tile.origin_x,
-                origin_y: tile.origin_y,
-                image: state.image,
-            })
-        })
-        .collect();
-
-    let processed = processed?;
-
-    // Use the max processed tile dimensions for reassembly (rebased phases
-    // can shift block counts by one between tiles).
-    let actual_tw = processed.iter().map(|t| t.image.width()).max().unwrap_or(tile_w);
-    let actual_th = processed.iter().map(|t| t.image.height()).max().unwrap_or(tile_h);
-
-    let sheet = assemble_sheet(&processed, actual_tw, actual_th, spacing, margin);
-    Ok((sheet, processed, actual_tw, actual_th))
-}
-
-// ---------------------------------------------------------------------------
-// Auto-split: detect sprites in AI-generated sheets with uneven spacing
-// ---------------------------------------------------------------------------
+use crate::error::{NormalizeError, Result};
+use crate::image_util::flood::flood_fill_from_border;
+use crate::pipeline::detect_border_color;
 
 /// Configuration for auto-split mode.
 #[derive(Debug, Clone)]
@@ -512,8 +281,6 @@ fn extract_cells(
         max_rel_right: i32,
         /// Maximum height across all frames
         max_h: u32,
-        /// Maximum distance from cell bottom to sprite bottom
-        max_bottom_gap: i32,
     }
 
     let mut row_envelopes: HashMap<u32, RowEnvelope> = HashMap::new();
@@ -522,20 +289,15 @@ fn extract_cells(
         let cell_cx = c.cell.x as i32 + c.cell.w as i32 / 2;
         let rel_left = c.bbox.x as i32 - cell_cx;
         let rel_right = (c.bbox.x + c.bbox.w) as i32 - cell_cx;
-        let cell_bottom = (c.cell.y + c.cell.h) as i32;
-        let bbox_bottom = (c.bbox.y + c.bbox.h) as i32;
-        let bottom_gap = cell_bottom - bbox_bottom;
 
         let env = row_envelopes.entry(c.row).or_insert(RowEnvelope {
             min_rel_left: rel_left,
             max_rel_right: rel_right,
             max_h: c.bbox.h,
-            max_bottom_gap: bottom_gap,
         });
         env.min_rel_left = env.min_rel_left.min(rel_left);
         env.max_rel_right = env.max_rel_right.max(rel_right);
         env.max_h = env.max_h.max(c.bbox.h);
-        env.max_bottom_gap = env.max_bottom_gap.min(bottom_gap);
     }
 
     // Global tile size: max envelope across all rows
@@ -580,41 +342,13 @@ fn extract_cells(
             // Flood-fill from the edges of the tile to remove only background
             // pixels that are connected to the border. This preserves white
             // pixels inside the sprite (e.g., eyes, highlights).
-            let tw = tile_w as usize;
-            let th = tile_h as usize;
-            let mut visited = vec![false; tw * th];
-            let mut queue = VecDeque::new();
-
-            // Seed from all border pixels of the tile
-            for x in 0..tile_w {
-                for &y in &[0, tile_h - 1] {
-                    let idx = y as usize * tw + x as usize;
-                    if !visited[idx] && is_autosplit_bg(*tile_img.get_pixel(x, y), bg, tolerance) {
-                        visited[idx] = true;
-                        queue.push_back((x, y));
-                    }
-                }
-            }
-            for y in 1..tile_h.saturating_sub(1) {
-                for &x in &[0, tile_w - 1] {
-                    let idx = y as usize * tw + x as usize;
-                    if !visited[idx] && is_autosplit_bg(*tile_img.get_pixel(x, y), bg, tolerance) {
-                        visited[idx] = true;
-                        queue.push_back((x, y));
-                    }
-                }
-            }
-
-            // BFS: spread to adjacent background pixels
-            while let Some((x, y)) = queue.pop_front() {
-                tile_img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
-                for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
-                    if nx < tile_w && ny < tile_h {
-                        let idx = ny as usize * tw + nx as usize;
-                        if !visited[idx] && is_autosplit_bg(*tile_img.get_pixel(nx, ny), bg, tolerance) {
-                            visited[idx] = true;
-                            queue.push_back((nx, ny));
-                        }
+            let mask = flood_fill_from_border(tile_w, tile_h, |x, y| {
+                is_autosplit_bg(*tile_img.get_pixel(x, y), bg, tolerance)
+            });
+            for y in 0..tile_h {
+                for x in 0..tile_w {
+                    if mask[(y * tile_w + x) as usize] {
+                        tile_img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
                     }
                 }
             }
@@ -693,158 +427,10 @@ pub fn auto_split_sheet(
     Ok((tiles, tile_w, tile_h))
 }
 
-/// Auto-split a sheet, optionally normalize each tile, and reassemble.
-///
-/// Grid detection runs once on the full sheet for consistency when a pipeline
-/// config is provided.
-pub fn process_sheet_auto(
-    image: &RgbaImage,
-    auto_config: &AutoSplitConfig,
-    pipeline_config: Option<&PipelineConfig>,
-) -> Result<(RgbaImage, Vec<Tile>, u32, u32)> {
-    let (tiles, tile_w, tile_h) = auto_split_sheet(image, auto_config)?;
-
-    eprintln!(
-        "Auto-detected {} sprites (uniform tile size: {}x{})",
-        tiles.len(),
-        tile_w,
-        tile_h
-    );
-
-    let (processed, out_tw, out_th) = if let Some(config) = pipeline_config {
-        let (tile_config, sheet_grid) = make_tile_config(image, config);
-        let result: Result<Vec<Tile>> = tiles
-            .into_par_iter()
-            .map(|tile| {
-                let tc = config_for_tile(&tile_config, sheet_grid, &tile);
-                let state = run_pipeline(tile.image, &tc)?;
-                Ok(Tile {
-                    col: tile.col,
-                    row: tile.row,
-                    origin_x: tile.origin_x,
-                    origin_y: tile.origin_y,
-                    image: state.image,
-                })
-            })
-            .collect();
-        let processed = result?;
-        let actual_tw = processed.first().map(|t| t.image.width()).unwrap_or(tile_w);
-        let actual_th = processed.first().map(|t| t.image.height()).unwrap_or(tile_h);
-        (processed, actual_tw, actual_th)
-    } else {
-        (tiles, tile_w, tile_h)
-    };
-
-    let sheet = assemble_sheet(&processed, out_tw, out_th, 0, 0);
-    Ok((sheet, processed, out_tw, out_th))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
-
-    fn make_test_sheet() -> RgbaImage {
-        // 2x2 grid of 4x4 tiles, no spacing, no margin = 8x8 image
-        let red = Rgba([255, 0, 0, 255]);
-        let green = Rgba([0, 255, 0, 255]);
-        let blue = Rgba([0, 0, 255, 255]);
-        let yellow = Rgba([255, 255, 0, 255]);
-
-        let mut img = RgbaImage::new(8, 8);
-        for y in 0..4 {
-            for x in 0..4 {
-                img.put_pixel(x, y, red);
-            }
-            for x in 4..8 {
-                img.put_pixel(x, y, green);
-            }
-        }
-        for y in 4..8 {
-            for x in 0..4 {
-                img.put_pixel(x, y, blue);
-            }
-            for x in 4..8 {
-                img.put_pixel(x, y, yellow);
-            }
-        }
-        img
-    }
-
-    #[test]
-    fn test_split_sheet_basic() {
-        let sheet = make_test_sheet();
-        let tiles = split_sheet(&sheet, 4, 4, 0, 0);
-        assert_eq!(tiles.len(), 4);
-        assert_eq!(tiles[0].col, 0);
-        assert_eq!(tiles[0].row, 0);
-        assert_eq!(tiles[1].col, 1);
-        assert_eq!(tiles[1].row, 0);
-        assert_eq!(tiles[2].col, 0);
-        assert_eq!(tiles[2].row, 1);
-        assert_eq!(tiles[3].col, 1);
-        assert_eq!(tiles[3].row, 1);
-
-        // Check tile colors
-        assert_eq!(*tiles[0].image.get_pixel(0, 0), Rgba([255, 0, 0, 255]));
-        assert_eq!(*tiles[1].image.get_pixel(0, 0), Rgba([0, 255, 0, 255]));
-        assert_eq!(*tiles[2].image.get_pixel(0, 0), Rgba([0, 0, 255, 255]));
-        assert_eq!(*tiles[3].image.get_pixel(0, 0), Rgba([255, 255, 0, 255]));
-    }
-
-    #[test]
-    fn test_split_and_reassemble_roundtrip() {
-        let sheet = make_test_sheet();
-        let tiles = split_sheet(&sheet, 4, 4, 0, 0);
-        let reassembled = assemble_sheet(&tiles, 4, 4, 0, 0);
-
-        assert_eq!(reassembled.dimensions(), sheet.dimensions());
-        for y in 0..8 {
-            for x in 0..8 {
-                assert_eq!(
-                    reassembled.get_pixel(x, y),
-                    sheet.get_pixel(x, y),
-                    "Pixel mismatch at ({}, {})",
-                    x,
-                    y
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_split_with_spacing() {
-        // 2x2 grid of 4x4 tiles with 2px spacing = 10x10 image
-        let mut img = RgbaImage::from_pixel(10, 10, Rgba([128, 128, 128, 255]));
-        let red = Rgba([255, 0, 0, 255]);
-        for y in 0..4 {
-            for x in 0..4 {
-                img.put_pixel(x, y, red);
-            }
-        }
-
-        let tiles = split_sheet(&img, 4, 4, 2, 0);
-        assert_eq!(tiles.len(), 4);
-        assert_eq!(*tiles[0].image.get_pixel(0, 0), red);
-    }
-
-    #[test]
-    fn test_split_with_margin() {
-        // 1 tile of 4x4 with 2px margin = 8x8 image
-        let mut img = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 0, 255]));
-        let red = Rgba([255, 0, 0, 255]);
-        for y in 2..6 {
-            for x in 2..6 {
-                img.put_pixel(x, y, red);
-            }
-        }
-
-        let tiles = split_sheet(&img, 4, 4, 0, 2);
-        assert_eq!(tiles.len(), 1);
-        assert_eq!(*tiles[0].image.get_pixel(0, 0), red);
-    }
-
-    // --- Auto-split tests ---
 
     #[test]
     fn test_classify_separator_rows() {
