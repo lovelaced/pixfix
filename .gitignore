@@ -25,3 +25,6 @@ test_images/
 
 # macOS
 .DS_Store
+
+# Built frontend bundle (bun build output; CI and tauri hooks rebuild it)
+pixfix/ui/app.js
