@@ -166,8 +166,7 @@ impl PipelineOptions {
                 custom_palette,
                 skip: self.no_quantize.unwrap_or(false),
                 ..Default::default()
-            }
-            .with_defaults(),
+            },
             background: BackgroundConfig {
                 enabled: self.bg_enabled.unwrap_or(false),
                 bg_color: self.bg_color,

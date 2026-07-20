@@ -203,7 +203,6 @@ fn build_config(pc: &ProcessConfig, original_width: u32, original_height: u32) -
         config.quantize.skip = true;
     }
     // Ensure defaults for k-means
-    config.quantize = config.quantize.with_defaults();
 
     config.background.enabled = pc.remove_bg;
     config.background.color_tolerance = pc.bg_tolerance;

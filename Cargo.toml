@@ -33,8 +33,10 @@ palette = { version = "0.7", features = ["std"] }
 # CLI
 clap = { version = "4", features = ["derive", "wrap_help"] }
 
-# Random (for k-means initialization)
+# Random (for k-means initialization; ChaCha8 for cross-platform
+# reproducibility — StdRng's algorithm is not stable across rand versions)
 rand = "0.9"
+rand_chacha = "0.9"
 
 # Parallelism
 rayon = "1"

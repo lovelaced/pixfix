@@ -75,6 +75,12 @@ pub struct PipelineDiagnostics {
     /// Best grid guess, populated even when confidence fell below the floor
     /// and the pipeline declined to snap.
     pub grid_best_guess: Option<Grid>,
+    /// Unique colors before and after quantization.
+    pub unique_colors_before: Option<u32>,
+    pub unique_colors_after: Option<u32>,
+    /// Pixels rewritten by AA removal, and passes actually run.
+    pub aa_pixels_changed: Option<u64>,
+    pub aa_passes_run: u32,
 }
 
 /// State carried through the pipeline stages.

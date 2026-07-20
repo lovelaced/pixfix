@@ -3,14 +3,26 @@ use image::Rgba;
 use palette::Oklab;
 use tracing::info;
 
-use crate::color::kmeans::{kmeans_oklab, subsample};
+use crate::color::kmeans::{kmeans_weighted, weighted_medoids, KmeansConfig};
 use crate::color::oklab::rgba_to_oklab;
-use crate::color::palette_match::{palette_to_oklab, palette_to_rgba, snap_to_palette};
+use crate::color::palette_match::{palette_to_oklab, palette_to_rgba, PaletteMatcher};
 use crate::color::palettes;
+use crate::image_util::histogram::ColorHistogram;
 use crate::pipeline::PipelineState;
 
+/// How auto-extracted palette entries are derived from their clusters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaletteCentroid {
+    /// The most representative *actual* color of each cluster (weighted
+    /// medoid). Never invents averaged colors — pixel art wants real ones.
+    #[default]
+    Medoid,
+    /// The cluster's weighted OKLAB mean, converted back to sRGB.
+    Mean,
+}
+
 /// Configuration for color quantization.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct QuantizeConfig {
     /// Number of colors to extract (for auto-extract mode).
     pub num_colors: Option<u32>,
@@ -18,23 +30,27 @@ pub struct QuantizeConfig {
     pub palette_name: Option<String>,
     /// Custom palette as RGB triplets.
     pub custom_palette: Option<Vec<[u8; 3]>>,
-    /// Maximum pixel samples for k-means (default: 10000).
-    pub max_samples: usize,
-    /// Maximum k-means iterations (default: 50).
+    /// Maximum k-means iterations.
     pub max_iterations: usize,
+    /// RNG seed — the only source of randomness in quantization.
+    pub seed: u64,
+    /// How auto-extracted palette entries are derived.
+    pub centroid_mode: PaletteCentroid,
     /// Whether to skip quantization entirely.
     pub skip: bool,
 }
 
-impl QuantizeConfig {
-    pub fn with_defaults(mut self) -> Self {
-        if self.max_samples == 0 {
-            self.max_samples = 10000;
+impl Default for QuantizeConfig {
+    fn default() -> Self {
+        Self {
+            num_colors: None,
+            palette_name: None,
+            custom_palette: None,
+            max_iterations: 50,
+            seed: 0,
+            centroid_mode: PaletteCentroid::default(),
+            skip: false,
         }
-        if self.max_iterations == 0 {
-            self.max_iterations = 50;
-        }
-        self
     }
 }
 
@@ -43,26 +59,26 @@ impl QuantizeConfig {
 /// Three modes:
 /// 1. Predefined palette: snap all pixels to the named palette
 /// 2. Custom palette: snap all pixels to the provided colors
-/// 3. Auto-extract: run k-means in OKLAB to find N colors, then snap
+/// 3. Auto-extract: weighted k-means over unique colors in OKLAB, then snap
 pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Result<()> {
     if config.skip {
         return Ok(());
     }
 
-    let config = fill_defaults(config);
+    let histogram = ColorHistogram::from_image(&state.image);
+    let unique_before = histogram.unique_colors();
 
     // Determine the target palette
     let (palette_oklab, palette_rgba) = if let Some(ref name) = config.palette_name {
         // Mode 1: Predefined palette
-        let pal = palettes::find_palette(name)
-            .ok_or_else(|| {
-                let available: Vec<&str> = palettes::ALL_PALETTES.iter().map(|p| p.slug).collect();
-                NormalizeError::Palette(format!(
-                    "unknown palette '{}'. Available: {}",
-                    name,
-                    available.join(", ")
-                ))
-            })?;
+        let pal = palettes::find_palette(name).ok_or_else(|| {
+            let available: Vec<&str> = palettes::ALL_PALETTES.iter().map(|p| p.slug).collect();
+            NormalizeError::Palette(format!(
+                "unknown palette '{}'. Available: {}",
+                name,
+                available.join(", ")
+            ))
+        })?;
         info!(palette = pal.name, colors = pal.colors.len(), "Using predefined palette");
         (palette_to_oklab(pal.colors), palette_to_rgba(pal.colors))
     } else if let Some(ref custom) = config.custom_palette {
@@ -70,7 +86,7 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
         info!(colors = custom.len(), "Using custom palette");
         (palette_to_oklab(custom), palette_to_rgba(custom))
     } else if let Some(num) = config.num_colors {
-        // Mode 3: Auto-extract via k-means
+        // Mode 3: Auto-extract via weighted k-means
         if num < 2 {
             return Err(NormalizeError::Palette(format!(
                 "number of colors must be >= 2, got {}",
@@ -78,81 +94,100 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
             )));
         }
         info!(target_colors = num, "Auto-extracting palette via k-means");
-        extract_palette(state, num as usize, config.max_samples, config.max_iterations)?
+        extract_palette(&histogram, num as usize, config)?
     } else {
         // No quantization mode specified
         return Ok(());
     };
 
     // Snap all pixels to the palette
-    snap_to_palette(&mut state.image, &palette_oklab, &palette_rgba);
+    let mut matcher = PaletteMatcher::from_parts(palette_oklab, palette_rgba);
+    matcher.snap_image(&mut state.image);
 
-    // Count unique colors in output
-    let mut unique_colors = std::collections::HashSet::new();
-    for pixel in state.image.pixels() {
-        if pixel[3] > 0 {
-            unique_colors.insert(pixel.0);
-        }
-    }
-    info!(colors = unique_colors.len(), "Quantization complete");
+    let unique_after = ColorHistogram::from_image(&state.image).unique_colors();
+    state.diagnostics.unique_colors_before = Some(unique_before as u32);
+    state.diagnostics.unique_colors_after = Some(unique_after as u32);
+    info!(colors = unique_after, "Quantization complete");
 
     Ok(())
 }
 
-fn fill_defaults(config: &QuantizeConfig) -> QuantizeConfig {
-    let mut c = config.clone();
-    if c.max_samples == 0 {
-        c.max_samples = 10000;
-    }
-    if c.max_iterations == 0 {
-        c.max_iterations = 50;
-    }
-    c
-}
-
-/// Extract a palette from the image using k-means in OKLAB space.
+/// Extract a palette from the image's color histogram using weighted
+/// k-means over unique colors in OKLAB space.
+///
+/// Clustering the histogram is exact (no subsampling), fast, and — because
+/// weights enter both the k-means++ init and the centroid means — rare but
+/// structural colors like 1px outlines keep their influence.
 fn extract_palette(
-    state: &PipelineState,
+    histogram: &ColorHistogram,
     num_colors: usize,
-    max_samples: usize,
-    max_iterations: usize,
+    config: &QuantizeConfig,
 ) -> Result<(Vec<Oklab>, Vec<Rgba<u8>>)> {
-    // Collect all opaque pixel colors in OKLAB
-    let all_colors: Vec<Oklab> = state
-        .image
-        .pixels()
-        .filter(|p| p[3] > 0)
-        .map(|p| rgba_to_oklab(*p))
-        .collect();
-
-    if all_colors.is_empty() {
+    let entries = histogram.opaque_rgb_counts();
+    if entries.is_empty() {
         return Err(NormalizeError::Palette(
             "no opaque pixels to extract palette from".to_string(),
         ));
     }
 
-    // Subsample for speed
-    let samples = subsample(&all_colors, max_samples);
-
-    // Run k-means
-    let centroids = kmeans_oklab(&samples, num_colors, max_iterations);
-
-    // Convert centroids back to RGBA
-    let palette_rgba: Vec<Rgba<u8>> = centroids
+    let points: Vec<Oklab> = entries
         .iter()
-        .map(|c| {
-            use palette::{IntoColor, Srgb};
-            let srgb: Srgb = (*c).into_color();
-            Rgba([
-                (srgb.red.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (srgb.green.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (srgb.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
-                255,
-            ])
-        })
+        .map(|&(rgb, _)| rgba_to_oklab(Rgba([rgb[0], rgb[1], rgb[2], 255])))
         .collect();
+    let weights: Vec<u32> = entries.iter().map(|&(_, count)| count).collect();
 
-    Ok((centroids, palette_rgba))
+    let result = kmeans_weighted(
+        &points,
+        &weights,
+        &[],
+        &KmeansConfig {
+            k: num_colors,
+            max_iterations: config.max_iterations,
+            seed: config.seed,
+        },
+    );
+    let k = result.centroids.len();
+
+    let (palette_oklab, palette_rgba) = match config.centroid_mode {
+        PaletteCentroid::Medoid => {
+            // Take each cluster's weighted medoid: the exact RGB comes from
+            // the histogram entry, no OKLAB->sRGB roundtrip.
+            let medoids = weighted_medoids(&points, &weights, &result.assignments, k);
+            let mut oklabs = Vec::new();
+            let mut rgbas = Vec::new();
+            for m in medoids.into_iter().flatten() {
+                let rgb = entries[m].0;
+                oklabs.push(points[m]);
+                rgbas.push(Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            }
+            (oklabs, rgbas)
+        }
+        PaletteCentroid::Mean => {
+            let rgbas: Vec<Rgba<u8>> = result
+                .centroids
+                .iter()
+                .map(|c| {
+                    use palette::{IntoColor, Srgb};
+                    let srgb: Srgb = (*c).into_color();
+                    Rgba([
+                        (srgb.red.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (srgb.green.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (srgb.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        255,
+                    ])
+                })
+                .collect();
+            (result.centroids, rgbas)
+        }
+    };
+
+    if palette_oklab.is_empty() {
+        return Err(NormalizeError::Palette(
+            "palette extraction produced no colors".to_string(),
+        ));
+    }
+
+    Ok((palette_oklab, palette_rgba))
 }
 
 #[cfg(test)]
@@ -172,7 +207,6 @@ mod tests {
         let mut state = PipelineState::new(img);
         let config = QuantizeConfig {
             palette_name: Some("pico-8".to_string()),
-            skip: false,
             ..Default::default()
         };
         quantize_colors(&mut state, &config).unwrap();
@@ -180,9 +214,14 @@ mod tests {
         // All pixels should now be exact PICO-8 colors
         let p0 = *state.image.get_pixel(0, 0);
         let p2 = *state.image.get_pixel(2, 0);
-        // Should be snapped to nearest PICO-8 color
-        assert!(palettes::PICO_8.colors.iter().any(|c| c[0] == p0[0] && c[1] == p0[1] && c[2] == p0[2]));
-        assert!(palettes::PICO_8.colors.iter().any(|c| c[0] == p2[0] && c[1] == p2[1] && c[2] == p2[2]));
+        assert!(palettes::PICO_8
+            .colors
+            .iter()
+            .any(|c| c[0] == p0[0] && c[1] == p0[1] && c[2] == p0[2]));
+        assert!(palettes::PICO_8
+            .colors
+            .iter()
+            .any(|c| c[0] == p2[0] && c[1] == p2[1] && c[2] == p2[2]));
     }
 
     #[test]
@@ -203,7 +242,6 @@ mod tests {
         let mut state = PipelineState::new(img);
         let config = QuantizeConfig {
             num_colors: Some(2),
-            skip: false,
             ..Default::default()
         };
         quantize_colors(&mut state, &config).unwrap();
@@ -214,6 +252,65 @@ mod tests {
             unique.insert(pixel.0);
         }
         assert!(unique.len() <= 2);
+        assert_eq!(state.diagnostics.unique_colors_after, Some(2));
+    }
+
+    #[test]
+    fn test_medoid_palette_uses_real_colors() {
+        // Two clusters of near-identical reds and blues: the extracted
+        // palette must consist of colors that exist in the image, not
+        // invented averages.
+        let mut img = RgbaImage::new(8, 1);
+        let colors = [
+            [200u8, 10, 10],
+            [202, 12, 8],
+            [198, 8, 12],
+            [201, 11, 9],
+            [10, 10, 200],
+            [8, 12, 202],
+            [12, 8, 198],
+            [11, 9, 201],
+        ];
+        for (i, c) in colors.iter().enumerate() {
+            img.put_pixel(i as u32, 0, Rgba([c[0], c[1], c[2], 255]));
+        }
+
+        let mut state = PipelineState::new(img);
+        let config = QuantizeConfig {
+            num_colors: Some(2),
+            ..Default::default()
+        };
+        quantize_colors(&mut state, &config).unwrap();
+
+        for pixel in state.image.pixels() {
+            let rgb = [pixel[0], pixel[1], pixel[2]];
+            assert!(
+                colors.contains(&rgb),
+                "quantized color {:?} is not an original image color",
+                rgb
+            );
+        }
+    }
+
+    #[test]
+    fn test_deterministic_across_runs() {
+        let mut img = RgbaImage::new(16, 16);
+        let mut seed = 42u32;
+        for p in img.pixels_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *p = Rgba([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8, 255]);
+        }
+
+        let run = |img: &RgbaImage| {
+            let mut state = PipelineState::new(img.clone());
+            let config = QuantizeConfig {
+                num_colors: Some(8),
+                ..Default::default()
+            };
+            quantize_colors(&mut state, &config).unwrap();
+            state.image
+        };
+        assert_eq!(run(&img), run(&img), "same seed must give identical bytes");
     }
 
     #[test]

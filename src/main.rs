@@ -331,9 +331,9 @@ fn run_palette_fetch(args: normalize_pixelart::cli::PaletteFetchArgs) -> Result<
 }
 
 fn run_palette_extract(args: normalize_pixelart::cli::PaletteExtractArgs) -> Result<()> {
-    use normalize_pixelart::color::kmeans::{kmeans_oklab, subsample};
+    use normalize_pixelart::color::kmeans::{kmeans_weighted, weighted_medoids, KmeansConfig};
     use normalize_pixelart::color::oklab::rgba_to_oklab;
-    use palette::{IntoColor, Srgb};
+    use normalize_pixelart::image_util::histogram::ColorHistogram;
 
     let image = load_image(&args.input)?;
     eprintln!(
@@ -342,30 +342,42 @@ fn run_palette_extract(args: normalize_pixelart::cli::PaletteExtractArgs) -> Res
         args.input.display()
     );
 
-    // Collect opaque pixel colors
-    let all_colors: Vec<palette::Oklab> = image
-        .pixels()
-        .filter(|p| p[3] > 0)
-        .map(|p| rgba_to_oklab(*p))
-        .collect();
-
-    if all_colors.is_empty() {
+    // Weighted k-means over unique opaque colors (exact — no subsampling).
+    let entries = ColorHistogram::from_image(&image).opaque_rgb_counts();
+    if entries.is_empty() {
         bail!("Image has no opaque pixels");
     }
+    let points: Vec<palette::Oklab> = entries
+        .iter()
+        .map(|&(rgb, _)| rgba_to_oklab(image::Rgba([rgb[0], rgb[1], rgb[2], 255])))
+        .collect();
+    let weights: Vec<u32> = entries.iter().map(|&(_, count)| count).collect();
 
-    let samples = subsample(&all_colors, 10000);
-    let centroids = kmeans_oklab(&samples, args.colors as usize, 50);
+    let result = kmeans_weighted(
+        &points,
+        &weights,
+        &[],
+        &KmeansConfig {
+            k: args.colors as usize,
+            max_iterations: 50,
+            seed: 0,
+        },
+    );
+    let medoids = weighted_medoids(&points, &weights, &result.assignments, result.centroids.len());
 
-    // Convert to RGB and display
-    let mut hex_lines = Vec::new();
-    for c in &centroids {
-        let srgb: Srgb = (*c).into_color();
-        let r = (srgb.red.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let g = (srgb.green.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let b = (srgb.blue.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let hex = format!("{:02X}{:02X}{:02X}", r, g, b);
+    // Emit each cluster's medoid — a real image color — in sorted order so
+    // repeated runs produce identical files.
+    let mut hex_lines: Vec<String> = medoids
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let rgb = entries[m].0;
+            format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+        })
+        .collect();
+    hex_lines.sort();
+    for hex in &hex_lines {
         println!("#{}", hex);
-        hex_lines.push(hex);
     }
 
     if let Some(ref output) = args.output {
