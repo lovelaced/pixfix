@@ -6,10 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
-
 use crate::error::{NormalizeError, Result};
 use crate::image_util::io::{load_image, save_image_atomic, OutputFormat};
+use crate::parallel::*;
 use crate::paths::{derive_output_path, OutputNaming};
 use crate::pipeline::{run_pipeline, PipelineConfig};
 use crate::report::FileStatus;

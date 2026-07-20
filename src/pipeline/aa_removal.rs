@@ -1,6 +1,6 @@
 use crate::error::Result;
+use crate::parallel::*;
 use image::Rgba;
-use rayon::prelude::*;
 use tracing::info;
 
 use crate::color::oklab::{is_between_oklab, oklab_distance, rgba_to_oklab};

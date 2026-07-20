@@ -19,8 +19,8 @@
 //! multiples as a safety net.
 
 use crate::error::Result;
+use crate::parallel::*;
 use palette::Oklab;
-use rayon::prelude::*;
 use tracing::{debug, info, warn};
 
 use crate::color::oklab::{oklab_distance_sq, rgba_to_oklab};

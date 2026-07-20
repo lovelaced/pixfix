@@ -13,10 +13,10 @@ pub use autosplit::*;
 pub use fixed::*;
 
 use image::RgbaImage;
-use rayon::prelude::*;
 use tracing::info;
 
 use crate::error::{NormalizeError, Result};
+use crate::parallel::*;
 use crate::pipeline::{grid_detect, run_pipeline, Grid, PipelineConfig, PipelineState};
 
 /// A tile extracted from a sprite sheet.

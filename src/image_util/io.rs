@@ -1,4 +1,3 @@
-use std::io::{Read, Write};
 use std::path::Path;
 
 use image::RgbaImage;
@@ -6,7 +5,8 @@ use image::RgbaImage;
 use crate::error::{NormalizeError, Result};
 
 /// Output encodings the pipeline can produce (all support RGBA).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
     #[default]
@@ -43,7 +43,10 @@ pub fn load_image(path: &Path) -> Result<RgbaImage> {
 }
 
 /// Load an image from stdin (the `-` input convention).
+#[cfg(feature = "cli")]
 pub fn load_image_stdin() -> Result<RgbaImage> {
+    use std::io::Read;
+
     let mut bytes = Vec::new();
     std::io::stdin()
         .read_to_end(&mut bytes)
@@ -73,7 +76,10 @@ pub fn encode_image(image: &RgbaImage, format: OutputFormat) -> Result<Vec<u8>> 
 /// Save an image atomically: encode to a temp file in the destination
 /// directory, then rename into place. An encode failure never leaves a
 /// partial or zero-byte file behind.
+#[cfg(feature = "cli")]
 pub fn save_image_atomic(image: &RgbaImage, path: &Path, format: OutputFormat) -> Result<()> {
+    use std::io::Write;
+
     let bytes = encode_image(image, format).map_err(|e| match e {
         NormalizeError::Encode { source, .. } => NormalizeError::Encode {
             path: path.to_path_buf(),
@@ -111,7 +117,10 @@ pub fn save_image(image: &RgbaImage, path: &Path) -> Result<()> {
 }
 
 /// Write an encoded image to stdout (the `-` output convention).
+#[cfg(feature = "cli")]
 pub fn write_image_stdout(image: &RgbaImage, format: OutputFormat) -> Result<()> {
+    use std::io::Write;
+
     let bytes = encode_image(image, format)?;
     std::io::stdout()
         .write_all(&bytes)
@@ -126,6 +135,7 @@ mod tests {
     use super::*;
     use image::Rgba;
 
+    #[cfg(feature = "cli")]
     #[test]
     fn test_atomic_save_leaves_no_partial_on_success() {
         let img = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));

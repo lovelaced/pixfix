@@ -17,7 +17,8 @@ const ALPHA_VOTE_MIN: u8 = 8;
 const MERGE_EPS: f32 = 0.02;
 
 /// Downscale strategy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum DownscaleMode {
     /// Snap: clean up each block IN-PLACE without reducing resolution.
     /// For each block, finds the dominant color and snaps every pixel to it.
