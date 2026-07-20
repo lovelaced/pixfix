@@ -284,6 +284,30 @@ fn fractional_pitch_detected_end_to_end() {
 }
 
 #[test]
+fn analyze_reports_coarsen_candidates() {
+    // A clean pixel-perfect image: the render quantum IS the art, so rates
+    // must be published for 1x/2x/4x and no coarsening suggested.
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 16, 4.0);
+    let assert = cmd()
+        .arg("analyze")
+        .arg(&input)
+        .arg("--json")
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    let cands = doc["coarsen_candidates"].as_array().unwrap();
+    assert_eq!(cands.len(), 3);
+    assert_eq!(cands[0]["factor"], 1);
+    assert!(cands[0]["contested_rate"].as_f64().unwrap() < 0.05);
+    assert!(
+        cands[1]["contested_rate"].as_f64().unwrap() > 0.3,
+        "over-coarsening a true pixel image must contest heavily"
+    );
+    assert!(doc["suggested_coarsen"].is_null());
+}
+
+#[test]
 fn min_confidence_floor_is_adjustable() {
     // Noise scores ~0 confidence; a floor of 0 must accept its best guess.
     let dir = TempDir::new().unwrap();

@@ -281,7 +281,25 @@ pub struct AnalyzeReport {
     pub detected_bg: Option<String>,
     pub bg_border_coverage: Option<f32>,
     pub sheet_sprites: Option<u32>,
+    /// Contested-block rates when snapping at 1x/2x/4x of the detected
+    /// pitch. The detected pitch is the RENDER quantum; a low rate at a
+    /// multiple means the content also reads cleanly at that coarser
+    /// artistic resolution.
+    pub coarsen_candidates: Vec<CoarsenCandidate>,
+    /// Largest factor whose contested rate stays within 15 percentage
+    /// points of the 1x baseline (and below 50% absolute). Null when only
+    /// 1x qualifies — the render quantum IS the art. The choice between
+    /// qualifying factors is taste; the rates are all published above.
+    pub suggested_coarsen: Option<u32>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CoarsenCandidate {
+    pub factor: u32,
+    pub pitch_x: f32,
+    pub logical_size: [u32; 2],
+    pub contested_rate: f32,
 }
 
 /// NDJSON per-file progress on stderr (json mode).

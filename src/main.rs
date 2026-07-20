@@ -14,8 +14,8 @@ use pixfix::image_util::io::{
 use pixfix::paths::check_writable;
 use pixfix::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
 use pixfix::report::{
-    hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, FileStatus, GridReport,
-    ProcessReport, Reporter, SheetReport,
+    hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, CoarsenCandidate,
+    FileStatus, GridReport, ProcessReport, Reporter, SheetReport,
 };
 
 fn main() -> ExitCode {
@@ -260,6 +260,52 @@ fn run_analyze(
         None
     };
 
+    // Artistic-resolution probe: the detected pitch is the render quantum;
+    // snap at 1x/2x/4x and compare contested-block rates. A coarser factor
+    // whose rate stays near the baseline reads cleanly as the art's true
+    // resolution.
+    let mut coarsen_candidates = Vec::new();
+    let mut suggested_coarsen = None;
+    if let Some(base_grid) = state.grid {
+        use pixfix::pipeline::{downscale, DownscaleConfig, Grid};
+        let mut baseline_rate = None;
+        for factor in [1u32, 2, 4] {
+            let f = factor as f32;
+            let grid = Grid::new(
+                base_grid.pitch_x * f,
+                base_grid.pitch_y * f,
+                base_grid.phase_x,
+                base_grid.phase_y,
+            );
+            if grid.validate(w, h).is_err() {
+                break;
+            }
+            let mut probe = pixfix::pipeline::PipelineState::new(state.image.clone());
+            probe.grid = Some(grid);
+            if downscale::majority_vote_downscale(&mut probe, &DownscaleConfig::default()).is_err()
+            {
+                break;
+            }
+            let rate = probe
+                .diagnostics
+                .block_vote_shares
+                .as_ref()
+                .map(|m| m.low_confidence_blocks().len() as f32 / m.shares.len().max(1) as f32)
+                .unwrap_or(0.0);
+            let (lw, lh) = grid.logical_size(w, h);
+            coarsen_candidates.push(CoarsenCandidate {
+                factor,
+                pitch_x: grid.pitch_x,
+                logical_size: [lw, lh],
+                contested_rate: rate,
+            });
+            let base = *baseline_rate.get_or_insert(rate);
+            if factor > 1 && rate - base <= 0.15 && rate <= 0.5 {
+                suggested_coarsen = Some(factor);
+            }
+        }
+    }
+
     let d = &state.diagnostics;
     let mut warnings = Vec::new();
     let grid = state
@@ -289,6 +335,8 @@ fn run_analyze(
         detected_bg: bg.map(|b| hex([b.color[0], b.color[1], b.color[2]])),
         bg_border_coverage: bg.map(|b| b.coverage),
         sheet_sprites,
+        coarsen_candidates,
+        suggested_coarsen,
         warnings,
     };
 
@@ -331,6 +379,18 @@ fn run_analyze(
     }
     if let Some(n) = report.sheet_sprites {
         reporter.info(format_args!("Sheet auto-split: {} sprites", n));
+    }
+    if let Some(f) = report.suggested_coarsen {
+        let rates: Vec<String> = report
+            .coarsen_candidates
+            .iter()
+            .map(|c| format!("{}x: {:.0}%", c.factor, c.contested_rate * 100.0))
+            .collect();
+        reporter.info(format_args!(
+            "Detected pitch is the render quantum; content also reads cleanly coarser (contested blocks at {}). Consider --coarsen {}",
+            rates.join(", "),
+            f
+        ));
     }
 
     reporter.emit(&report);

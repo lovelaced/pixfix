@@ -339,7 +339,10 @@ pixfix analyze input.png --json
 
 Runs grid detection, background detection, and color counting with zero
 writes — pitch, phase, confidence, logical size, unique colors, detected
-background. Add `--sheet` to preview the auto-split sprite count. Ideal for
+background. When a grid is found it also probes snapping at 1x/2x/4x of the
+detected pitch and reports contested-block rates per factor, suggesting a
+`--coarsen` value when the content reads cleanly at a coarser artistic
+resolution. Add `--sheet` to preview the auto-split sprite count. Ideal for
 scripts and agents that want to look before they process.
 
 ### `batch` — Process multiple images

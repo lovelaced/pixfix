@@ -176,7 +176,17 @@ process/sheet document fields:
 sheet adds: sprites, tile_size [w,h], sprites_dir.
 
 analyze document: input, size, grid, grid_best_guess, logical_size,
-  unique_colors, detected_bg, bg_border_coverage, sheet_sprites, warnings.
+  unique_colors, detected_bg, bg_border_coverage, sheet_sprites,
+  coarsen_candidates, suggested_coarsen, warnings.
+  coarsen_candidates: when a grid is accepted, analyze also snaps at
+  1x/2x/4x of the detected pitch and reports each factor's contested-block
+  rate ({factor, pitch_x, logical_size, contested_rate}). The detected
+  pitch is the render quantum; a low rate at a multiple means the content
+  also reads cleanly at that coarser artistic resolution.
+  suggested_coarsen: largest factor whose rate stays within 15 percentage
+  points of the 1x baseline and below 50% absolute; null when only 1x
+  qualifies. The choice between qualifying factors is taste — use the
+  published rates.
 
 batch document: {summary: {total, succeeded, failed, skipped},
   files: [{input, output, status:"ok"|"failed"|"skipped", error}]}.
