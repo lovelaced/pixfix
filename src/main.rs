@@ -127,6 +127,18 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
         );
     }
 
+    if let Some(ref shares) = state.diagnostics.block_vote_shares {
+        let low = shares.low_confidence_blocks();
+        if !low.is_empty() {
+            eprintln!(
+                "{} of {} blocks had contested votes (winner share < {:.0}%) — check pitch/phase if the output looks off",
+                low.len(),
+                shares.shares.len(),
+                normalize_pixelart::pipeline::LOW_VOTE_SHARE * 100.0
+            );
+        }
+    }
+
     let (ow, oh) = (state.image.width(), state.image.height());
     eprintln!("Output: {}x{}", ow, oh);
 

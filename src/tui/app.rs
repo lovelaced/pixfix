@@ -268,9 +268,9 @@ impl App {
                     DownscaleMode::MajorityVote,
                     DownscaleMode::CenterPixel,
                 ];
-                let current = MODES.iter().position(|m| *m == self.config.downscale_mode).unwrap_or(0);
+                let current = MODES.iter().position(|m| *m == self.config.downscale.mode).unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(MODES.len() as i32) as usize;
-                self.config.downscale_mode = MODES[next];
+                self.config.downscale.mode = MODES[next];
             }
             SettingId::AaThreshold => {
                 const VALS: &[Option<f32>] = &[
@@ -336,7 +336,7 @@ impl App {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "auto".to_string())
             }
-            SettingId::DownscaleMode => format!("{}", self.config.downscale_mode),
+            SettingId::DownscaleMode => format!("{}", self.config.downscale.mode),
             SettingId::AaThreshold => {
                 if self.config.aa.skip { "off".to_string() }
                 else { format!("{:.1}", self.config.aa.threshold) }
@@ -388,7 +388,7 @@ impl App {
     pub fn is_setting_changed(&self, id: SettingId) -> bool {
         match id {
             SettingId::GridSize => self.config.grid.override_size != self.initial_config.grid.override_size,
-            SettingId::DownscaleMode => self.config.downscale_mode != self.initial_config.downscale_mode,
+            SettingId::DownscaleMode => self.config.downscale.mode != self.initial_config.downscale.mode,
             SettingId::AaThreshold => {
                 self.config.aa.skip != self.initial_config.aa.skip
                     || (self.config.aa.threshold - self.initial_config.aa.threshold).abs() > 0.001

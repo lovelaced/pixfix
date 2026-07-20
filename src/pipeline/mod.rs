@@ -12,10 +12,35 @@ use tracing::info;
 
 pub use aa_removal::AaRemovalConfig;
 pub use background::{BackgroundConfig, detect_border_color, is_bg_pixel};
-pub use downscale::DownscaleMode;
+pub use downscale::{DownscaleConfig, DownscaleMode};
 pub use grid::Grid;
 pub use options::{resolve_pipeline_config, PaletteSource, PipelineOptions};
 pub use quantize::QuantizeConfig;
+
+/// Blocks whose winning vote share falls below this are worth flagging to
+/// the user — they usually indicate a misdetected pitch or phase.
+pub const LOW_VOTE_SHARE: f32 = 0.6;
+
+/// Per-block winning-vote shares from grid normalization.
+#[derive(Debug, Clone)]
+pub struct BlockShareMask {
+    pub blocks_w: u32,
+    pub blocks_h: u32,
+    /// Row-major winner share per block, in [0, 1].
+    pub shares: Vec<f32>,
+}
+
+impl BlockShareMask {
+    /// Coordinates of blocks under the [`LOW_VOTE_SHARE`] threshold.
+    pub fn low_confidence_blocks(&self) -> Vec<(u32, u32)> {
+        self.shares
+            .iter()
+            .enumerate()
+            .filter(|(_, &s)| s < LOW_VOTE_SHARE)
+            .map(|(i, _)| (i as u32 % self.blocks_w, i as u32 / self.blocks_w))
+            .collect()
+    }
+}
 
 /// Configuration for the grid detection stage.
 #[derive(Debug, Clone)]
@@ -58,7 +83,7 @@ pub struct PipelineConfig {
     pub aa: AaRemovalConfig,
     pub quantize: QuantizeConfig,
     pub background: BackgroundConfig,
-    pub downscale_mode: DownscaleMode,
+    pub downscale: DownscaleConfig,
     /// Explicit output width. If None, preserves input width.
     pub output_width: Option<u32>,
     /// Explicit output height. If None, preserves input height.
@@ -81,6 +106,8 @@ pub struct PipelineDiagnostics {
     /// Pixels rewritten by AA removal, and passes actually run.
     pub aa_pixels_changed: Option<u64>,
     pub aa_passes_run: u32,
+    /// Per-block winning-vote shares from grid normalization.
+    pub block_vote_shares: Option<BlockShareMask>,
 }
 
 /// State carried through the pipeline stages.
@@ -92,6 +119,9 @@ pub struct PipelineState {
     pub original_height: u32,
     /// Detected (or overridden) pixel grid.
     pub grid: Option<Grid>,
+    /// Background mask (true = background), always sized to the CURRENT
+    /// `image` resolution. Built before grid normalization, applied after.
+    pub bg_mask: Option<Vec<bool>>,
     /// Diagnostic info for reporting / TUI display.
     pub diagnostics: PipelineDiagnostics,
 }
@@ -105,6 +135,7 @@ impl PipelineState {
             original_width: w,
             original_height: h,
             grid: None,
+            bg_mask: None,
             diagnostics: PipelineDiagnostics::default(),
         }
     }
@@ -129,9 +160,9 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
     }
 
     // Stage 3: Grid normalization
-    let used_snap_mode = config.downscale_mode == DownscaleMode::Snap;
+    let used_snap_mode = config.downscale.mode == DownscaleMode::Snap;
     if state.grid.is_some() {
-        downscale::majority_vote_downscale(&mut state, config.downscale_mode)?;
+        downscale::majority_vote_downscale(&mut state, &config.downscale)?;
     }
 
     // Stage 4: Color quantization (at logical pixel resolution — fast)

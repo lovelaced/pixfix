@@ -90,6 +90,16 @@ pub struct PipelineFlags {
     #[arg(long, value_enum)]
     pub downscale_mode: Option<crate::pipeline::DownscaleMode>,
 
+    /// Preserve original per-pixel alpha instead of binarizing each block
+    /// to fully opaque or fully transparent
+    #[arg(long)]
+    pub keep_alpha: bool,
+
+    /// For reduced-resolution modes: output the true logical size instead
+    /// of the default crisp integer re-upscale
+    #[arg(long)]
+    pub logical_size: bool,
+
     // --- Anti-aliasing ---
     /// Enable AA removal with sensitivity 0.0-1.0 (off by default).
     /// Higher = more aggressive. Only useful for cleanly upscaled pixel art.
@@ -192,6 +202,8 @@ impl PipelineFlags {
             max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
             downscale_mode: self.downscale_mode,
+            keep_alpha: self.keep_alpha.then_some(true),
+            logical_output: self.logical_size.then_some(true),
             aa_threshold: self.aa_threshold,
             aa_skip: self.aa_threshold.map(|_| false),
             aa_passes: self.aa_passes,

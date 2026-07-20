@@ -170,7 +170,7 @@ fn build_config(pc: &ProcessConfig, original_width: u32, original_height: u32) -
     }
     config.grid.max_candidate = pc.max_grid_candidate;
 
-    config.downscale_mode = parse_downscale_mode(&pc.downscale_mode);
+    config.downscale.mode = parse_downscale_mode(&pc.downscale_mode);
 
     if let Some(thresh) = pc.aa_threshold {
         config.aa.skip = false;

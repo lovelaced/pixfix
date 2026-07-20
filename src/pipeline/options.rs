@@ -9,8 +9,8 @@
 
 use crate::error::{NormalizeError, Result};
 use crate::pipeline::{
-    AaRemovalConfig, BackgroundConfig, DownscaleMode, GridDetectConfig, PipelineConfig,
-    QuantizeConfig,
+    AaRemovalConfig, BackgroundConfig, DownscaleConfig, DownscaleMode, GridDetectConfig,
+    PipelineConfig, QuantizeConfig,
 };
 
 /// Which palette the quantize stage should use.
@@ -54,6 +54,8 @@ pub struct PipelineOptions {
     pub no_grid_detect: Option<bool>,
     // Downscale
     pub downscale_mode: Option<DownscaleMode>,
+    pub keep_alpha: Option<bool>,
+    pub logical_output: Option<bool>,
     // Anti-aliasing
     pub aa_threshold: Option<f32>,
     pub aa_skip: Option<bool>,
@@ -81,6 +83,8 @@ impl PipelineOptions {
             max_grid_candidate: self.max_grid_candidate.or(lower.max_grid_candidate),
             no_grid_detect: self.no_grid_detect.or(lower.no_grid_detect),
             downscale_mode: self.downscale_mode.or(lower.downscale_mode),
+            keep_alpha: self.keep_alpha.or(lower.keep_alpha),
+            logical_output: self.logical_output.or(lower.logical_output),
             aa_threshold: self.aa_threshold.or(lower.aa_threshold),
             aa_skip: self.aa_skip.or(lower.aa_skip),
             aa_passes: self.aa_passes.or(lower.aa_passes),
@@ -178,7 +182,11 @@ impl PipelineOptions {
                 color_tolerance: self.bg_color_tolerance.unwrap_or(0.05),
                 flood_fill: self.bg_flood_fill.unwrap_or(true),
             },
-            downscale_mode: self.downscale_mode.unwrap_or_default(),
+            downscale: DownscaleConfig {
+                mode: self.downscale_mode.unwrap_or_default(),
+                keep_alpha: self.keep_alpha.unwrap_or(false),
+                logical_output: self.logical_output.unwrap_or(false),
+            },
             output_width: self.output_width,
             output_height: self.output_height,
         })
@@ -227,6 +235,8 @@ impl crate::config::ConfigFile {
             max_grid_candidate: self.grid.max_candidate,
             no_grid_detect: self.grid.skip,
             downscale_mode: None,
+            keep_alpha: None,
+            logical_output: None,
             aa_threshold: self.aa.threshold,
             // A threshold in the file implies AA on (unless the file also says skip).
             aa_skip: self.aa.skip.or(self.aa.threshold.map(|_| false)),
@@ -279,7 +289,7 @@ mod tests {
         assert!(config.aa.skip);
         assert!(!config.background.enabled);
         assert!(config.background.flood_fill);
-        assert_eq!(config.downscale_mode, DownscaleMode::Snap);
+        assert_eq!(config.downscale.mode, DownscaleMode::Snap);
     }
 
     #[test]
