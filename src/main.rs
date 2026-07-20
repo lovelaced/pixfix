@@ -1,14 +1,21 @@
-use anyhow::{bail, Context, Result};
+use std::process::ExitCode;
+use std::time::Instant;
+
 use clap::Parser;
 use tracing::info;
 
 use normalize_pixelart::cli::{Cli, Commands, PaletteAction, PipelineFlags, ProcessArgs};
 use normalize_pixelart::color::palettes;
 use normalize_pixelart::config::{load_config, ConfigFile, ConfigSource};
+use normalize_pixelart::error::{exit, exit_code, NormalizeError, Result};
 use normalize_pixelart::image_util::io::{load_image, save_image};
 use normalize_pixelart::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
+use normalize_pixelart::report::{
+    hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, FileStatus, GridReport,
+    ProcessReport, Reporter, SheetReport,
+};
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Set up tracing based on verbosity
@@ -30,6 +37,17 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let reporter = Reporter::new(cli.json, cli.quiet);
+    match dispatch(cli, &reporter) {
+        Ok(code) => code,
+        Err(e) => {
+            reporter.error(&e);
+            ExitCode::from(exit_code(&e))
+        }
+    }
+}
+
+fn dispatch(cli: Cli, reporter: &Reporter) -> Result<ExitCode> {
     // Load config file
     let (config_file, config_source) = load_config(cli.config.as_deref(), cli.no_config)?;
     match &config_source {
@@ -39,69 +57,48 @@ fn main() -> Result<()> {
     }
 
     match cli.command {
-        Commands::Process(args) => run_process(args, &config_file),
-        Commands::Batch(args) => run_batch_command(args, &config_file),
-        Commands::Sheet(args) => run_sheet_command(args, &config_file),
+        Commands::Process(args) => run_process(args, &config_file, reporter),
+        Commands::Analyze(args) => run_analyze(args, &config_file, reporter),
+        Commands::Batch(args) => run_batch_command(args, &config_file, reporter),
+        Commands::Sheet(args) => run_sheet_command(args, &config_file, reporter),
         Commands::Palette(args) => match args.action {
-            PaletteAction::List => run_palette_list(),
-            PaletteAction::Extract(extract_args) => run_palette_extract(extract_args),
+            PaletteAction::List => run_palette_list(reporter),
+            PaletteAction::Extract(extract_args) => run_palette_extract(extract_args, reporter),
             #[cfg(feature = "lospec")]
-            PaletteAction::Fetch(fetch_args) => run_palette_fetch(fetch_args),
+            PaletteAction::Fetch(fetch_args) => run_palette_fetch(fetch_args, reporter),
         },
         #[cfg(feature = "tui")]
         Commands::Tui(args) => {
-            let config = build_config(&args.pipeline, &config_file)?;
+            let (config, _, _) = build_config(&args.pipeline, &config_file)?;
             normalize_pixelart::tui::run_tui(args.input, config)
+                .map_err(|e| NormalizeError::InvalidInput(format!("TUI error: {}", e)))?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-/// Assemble the pipeline config: CLI flags over config file over defaults.
-fn build_config(flags: &PipelineFlags, config_file: &ConfigFile) -> Result<PipelineConfig> {
+/// Assemble the pipeline config (CLI over config file over defaults).
+/// Also returns the palette label for reporting and whether the grid came
+/// from a manual override.
+fn build_config(
+    flags: &PipelineFlags,
+    config_file: &ConfigFile,
+) -> Result<(PipelineConfig, Option<String>, bool)> {
     let cli_options = flags.to_options()?;
     let file_options = config_file.to_options()?;
-    Ok(resolve_pipeline_config(cli_options, file_options)?)
+    let palette_label = cli_options
+        .palette
+        .as_ref()
+        .or(file_options.palette.as_ref())
+        .map(|p| p.label());
+    let grid_overridden = cli_options.grid_size.or(file_options.grid_size).is_some();
+    let config = resolve_pipeline_config(cli_options, file_options)?;
+    Ok((config, palette_label, grid_overridden))
 }
 
-fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
-    let output_path = args.output_path();
-
-    // Check if output already exists
-    let overwrite = args
-        .overwrite_opt()
-        .or(config_file.output.overwrite)
-        .unwrap_or(false);
-    if output_path.exists() && !overwrite {
-        bail!(
-            "Output file already exists: {}. Use --overwrite to replace.",
-            output_path.display()
-        );
-    }
-
-    // Build the config before touching the image so flag/config errors
-    // surface immediately.
-    let mut config = build_config(&args.pipeline, config_file)?;
-    config.output_width = args.target_width;
-    config.output_height = args.target_height;
-
-    // Load the input image
-    info!(path = %args.input.display(), "Loading image");
-    let image = load_image(&args.input)?;
-    let (w, h) = (image.width(), image.height());
-    eprintln!("Loaded {}x{} image: {}", w, h, args.input.display());
-
-    // Run the pipeline
-    let state = run_pipeline(image, &config).context("Pipeline execution failed")?;
-
-    // Report results
-    if let Some(grid) = state.grid {
-        let (phase_x, phase_y) = grid.display_phase();
-        let confidence = state
-            .diagnostics
-            .grid_confidence
-            .map(|c| format!("{:.0}%", c * 100.0))
-            .unwrap_or_else(|| "N/A".to_string());
-        let (logical_w, logical_h) = grid.logical_size(state.original_width, state.original_height);
+/// Shared human-facing pipeline result lines.
+fn report_pipeline_human(reporter: &Reporter, report: &ProcessReport) {
+    if let Some(ref grid) = report.grid {
         let pitch = |p: f32| {
             if p.fract() == 0.0 {
                 format!("{}", p as u32)
@@ -109,140 +106,307 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
                 format!("{:.3}", p)
             }
         };
-        eprintln!(
-            "Grid: {}x{} pixels, phase: ({}, {}), confidence: {}, logical: {}x{}",
+        let confidence = grid
+            .confidence
+            .map(|c| format!("{:.0}%", c * 100.0))
+            .unwrap_or_else(|| "N/A".to_string());
+        let logical = report
+            .logical_size
+            .map(|[w, h]| format!("{}x{}", w, h))
+            .unwrap_or_else(|| "?".to_string());
+        reporter.info(format_args!(
+            "Grid: {}x{} pixels, phase: ({}, {}), confidence: {}, logical: {}",
             pitch(grid.pitch_x),
             pitch(grid.pitch_y),
-            pitch(phase_x),
-            pitch(phase_y),
+            pitch(grid.phase[0]),
+            pitch(grid.phase[1]),
             confidence,
-            logical_w,
-            logical_h
-        );
-    } else if let Some(guess) = state.diagnostics.grid_best_guess {
-        eprintln!(
+            logical
+        ));
+    } else if let Some(ref guess) = report.grid_best_guess {
+        reporter.info(format_args!(
             "Grid detection low confidence (best guess: {:.3}px, {:.0}%) — pass --grid-size to force",
             guess.pitch_x,
-            state.diagnostics.grid_confidence.unwrap_or(0.0) * 100.0
-        );
+            guess.confidence.unwrap_or(0.0) * 100.0
+        ));
     }
 
-    if let Some(ref shares) = state.diagnostics.block_vote_shares {
-        let low = shares.low_confidence_blocks();
-        if !low.is_empty() {
-            eprintln!(
-                "{} of {} blocks had contested votes (winner share < {:.0}%) — check pitch/phase if the output looks off",
-                low.len(),
-                shares.shares.len(),
-                normalize_pixelart::pipeline::LOW_VOTE_SHARE * 100.0
-            );
+    for w in &report.warnings {
+        if !w.starts_with("grid detection confidence") {
+            reporter.info(w);
         }
     }
+    reporter.info(format_args!(
+        "Output: {}x{}",
+        report.output_size[0], report.output_size[1]
+    ));
+}
 
-    let (ow, oh) = (state.image.width(), state.image.height());
-    eprintln!("Output: {}x{}", ow, oh);
+fn resolved_overwrite(explicit: Option<bool>, config_file: &ConfigFile) -> bool {
+    explicit.or(config_file.output.overwrite).unwrap_or(false)
+}
 
-    // Save
+fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter) -> Result<ExitCode> {
+    let output_path = args.output_path();
+
+    let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
+    if output_path.exists() && !overwrite {
+        return Err(NormalizeError::OutputExists(output_path));
+    }
+
+    // Build the config before touching the image so flag/config errors
+    // surface immediately.
+    let (mut config, palette_label, grid_overridden) = build_config(&args.pipeline, config_file)?;
+    config.output_width = args.target_width;
+    config.output_height = args.target_height;
+
+    info!(path = %args.input.display(), "Loading image");
+    let image = load_image(&args.input)?;
+    reporter.info(format_args!(
+        "Loaded {}x{} image: {}",
+        image.width(),
+        image.height(),
+        args.input.display()
+    ));
+
+    let started = Instant::now();
+    let state = run_pipeline(image, &config)?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
     save_image(&state.image, &output_path)?;
-    eprintln!("Saved: {}", output_path.display());
 
-    Ok(())
+    let report = ProcessReport::from_state(
+        &state,
+        args.input.display().to_string(),
+        output_path.display().to_string(),
+        palette_label,
+        grid_overridden,
+        duration_ms,
+    );
+    report_pipeline_human(reporter, &report);
+    reporter.info(format_args!("Saved: {}", output_path.display()));
+    reporter.emit(&report);
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_analyze(
+    args: normalize_pixelart::cli::AnalyzeArgs,
+    config_file: &ConfigFile,
+    reporter: &Reporter,
+) -> Result<ExitCode> {
+    use normalize_pixelart::image_util::histogram::ColorHistogram;
+    use normalize_pixelart::pipeline::{background, grid_detect, PipelineState};
+
+    let (config, _, grid_overridden) = build_config(&args.pipeline, config_file)?;
+
+    let image = load_image(&args.input)?;
+    let (w, h) = (image.width(), image.height());
+
+    // Grid detection on a scratch state — nothing is written anywhere.
+    let mut state = PipelineState::new(image);
+    if !config.grid.skip {
+        grid_detect::detect_grid(&mut state, &config.grid)?;
+    } else if let Some(grid) = grid_detect::override_grid(&config.grid) {
+        grid.validate(w, h)?;
+        state.grid = Some(grid);
+    }
+
+    // Background detection always runs for analyze (it's inspection).
+    let bg = background::resolve_background(&state.image, &config.background);
+    let unique_colors = ColorHistogram::from_image(&state.image).unique_colors() as u32;
+
+    let sheet_sprites = if args.sheet {
+        let auto_config = normalize_pixelart::spritesheet::AutoSplitConfig {
+            bg_color: config.background.bg_color,
+            tolerance: config.background.color_tolerance,
+            ..Default::default()
+        };
+        normalize_pixelart::spritesheet::auto_split_sheet(&state.image, &auto_config)
+            .ok()
+            .map(|(tiles, _, _)| tiles.len() as u32)
+    } else {
+        None
+    };
+
+    let d = &state.diagnostics;
+    let mut warnings = Vec::new();
+    let grid = state
+        .grid
+        .map(|g| GridReport::from_grid(&g, d.grid_confidence, grid_overridden));
+    let grid_best_guess = if state.grid.is_none() {
+        d.grid_best_guess.map(|g| {
+            warnings.push(
+                "grid detection confidence below floor (pass --grid-size to force)".to_string(),
+            );
+            GridReport::from_grid(&g, d.grid_confidence, false)
+        })
+    } else {
+        None
+    };
+
+    let report = AnalyzeReport {
+        input: args.input.display().to_string(),
+        size: [w, h],
+        logical_size: state.grid.map(|g| {
+            let (lw, lh) = g.logical_size(w, h);
+            [lw, lh]
+        }),
+        grid,
+        grid_best_guess,
+        unique_colors,
+        detected_bg: bg.map(|b| hex([b.color[0], b.color[1], b.color[2]])),
+        bg_border_coverage: bg.map(|b| b.coverage),
+        sheet_sprites,
+        warnings,
+    };
+
+    // Human output
+    reporter.info(format_args!("Image: {}x{} ({})", w, h, args.input.display()));
+    if let Some(ref g) = report.grid {
+        reporter.info(format_args!(
+            "Grid: {:.3}x{:.3} px, phase ({:.1}, {:.1}), confidence {:.0}%",
+            g.pitch_x,
+            g.pitch_y,
+            g.phase[0],
+            g.phase[1],
+            g.confidence.unwrap_or(0.0) * 100.0
+        ));
+        if let Some([lw, lh]) = report.logical_size {
+            reporter.info(format_args!("Logical size: {}x{}", lw, lh));
+        }
+    } else if let Some(ref g) = report.grid_best_guess {
+        reporter.info(format_args!(
+            "Grid: none accepted (best guess {:.3}px at {:.0}% confidence)",
+            g.pitch_x,
+            g.confidence.unwrap_or(0.0) * 100.0
+        ));
+    } else {
+        reporter.info("Grid: none detected");
+    }
+    reporter.info(format_args!("Unique colors: {}", report.unique_colors));
+    match (&report.detected_bg, report.bg_border_coverage) {
+        (Some(bg), Some(cov)) => reporter.info(format_args!(
+            "Background: {} ({:.0}% of border)",
+            bg,
+            cov * 100.0
+        )),
+        _ => reporter.info("Background: none detected"),
+    }
+    if let Some(n) = report.sheet_sprites {
+        reporter.info(format_args!("Sheet auto-split: {} sprites", n));
+    }
+
+    reporter.emit(&report);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_batch_command(
     args: normalize_pixelart::cli::BatchArgs,
     config_file: &ConfigFile,
-) -> Result<()> {
-    let config = build_config(&args.pipeline, config_file)?;
+    reporter: &Reporter,
+) -> Result<ExitCode> {
+    let (config, _, _) = build_config(&args.pipeline, config_file)?;
 
     // Resolve input files via glob
     let inputs = normalize_pixelart::batch::resolve_inputs(&args.input)?;
     if inputs.is_empty() {
-        bail!("No input files matched pattern: {}", args.input);
+        return Err(NormalizeError::InvalidInput(format!(
+            "no input files matched pattern: {}",
+            args.input
+        )));
     }
 
-    eprintln!("Found {} input files", inputs.len());
+    reporter.info(format_args!("Found {} input files", inputs.len()));
 
-    // Create output directory
-    std::fs::create_dir_all(&args.output)
-        .with_context(|| format!("Failed to create output directory: {}", args.output.display()))?;
+    std::fs::create_dir_all(&args.output).map_err(|source| NormalizeError::Io {
+        path: args.output.clone(),
+        source,
+    })?;
 
-    let overwrite = args
-        .overwrite_opt()
-        .or(config_file.output.overwrite)
-        .unwrap_or(false);
-    let result = normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, overwrite)?;
+    let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
+    let result =
+        normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, overwrite)?;
 
-    eprintln!(
-        "\nBatch complete: {} succeeded, {} failed",
+    reporter.info(format_args!(
+        "Batch complete: {} succeeded, {} failed",
         result.succeeded,
         result.failed.len()
-    );
+    ));
     for (path, err) in &result.failed {
-        eprintln!("  FAILED {}: {}", path.display(), err);
+        reporter.info(format_args!("  FAILED {}: {}", path.display(), err));
     }
+
+    let report = BatchReport {
+        summary: BatchSummaryReport {
+            total: inputs.len(),
+            succeeded: result.succeeded as usize,
+            failed: result.failed.len(),
+            skipped: 0,
+        },
+        files: result
+            .failed
+            .iter()
+            .map(|(path, err)| BatchFileReport {
+                input: path.display().to_string(),
+                output: None,
+                status: FileStatus::Failed,
+                error: Some(err.clone()),
+            })
+            .collect(),
+    };
+    reporter.emit(&report);
 
     if !result.failed.is_empty() {
-        bail!("{} images failed to process", result.failed.len());
+        return Ok(ExitCode::from(exit::PARTIAL_FAILURE));
     }
-
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_sheet_command(
     args: normalize_pixelart::cli::SheetArgs,
     config_file: &ConfigFile,
-) -> Result<()> {
+    reporter: &Reporter,
+) -> Result<ExitCode> {
     let output_path = args.output_path();
 
-    let overwrite = args
-        .overwrite_opt()
-        .or(config_file.output.overwrite)
-        .unwrap_or(false);
+    let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
     if output_path.exists() && !overwrite {
-        bail!(
-            "Output file already exists: {}. Use --overwrite to replace.",
-            output_path.display()
-        );
+        return Err(NormalizeError::OutputExists(output_path));
     }
 
     // Config assembly first so flag/config errors surface before image I/O.
     let file_options = config_file.to_options()?;
-    let pipeline_config = if args.no_normalize {
-        None
-    } else {
-        Some(build_config(&args.pipeline, config_file)?)
-    };
+    let (built, palette_label, grid_overridden) = build_config(&args.pipeline, config_file)?;
+    let pipeline_config = if args.no_normalize { None } else { Some(built) };
 
     info!(path = %args.input.display(), "Loading sprite sheet");
     let image = load_image(&args.input)?;
-    let (w, h) = (image.width(), image.height());
-    eprintln!("Loaded {}x{} sprite sheet: {}", w, h, args.input.display());
+    reporter.info(format_args!(
+        "Loaded {}x{} sprite sheet: {}",
+        image.width(),
+        image.height(),
+        args.input.display()
+    ));
 
-    match (args.tile_width, args.tile_height) {
+    let started = Instant::now();
+    let (sheet, tiles, tile_w, tile_h) = match (args.tile_width, args.tile_height) {
         (Some(tw), Some(th)) => {
-            // Original fixed-grid mode
-            let config = pipeline_config
-                .ok_or_else(|| anyhow::anyhow!("--no-normalize is not supported in fixed-grid mode"))?;
-
-            let (result, _tiles, _tw, _th) = normalize_pixelart::spritesheet::process_sheet(
+            let config = pipeline_config.ok_or_else(|| {
+                NormalizeError::InvalidInput(
+                    "--no-normalize is not supported in fixed-grid mode".to_string(),
+                )
+            })?;
+            normalize_pixelart::spritesheet::process_sheet(
                 &image,
                 tw,
                 th,
                 args.spacing,
                 args.margin,
                 &config,
-            )
-            .context("Sprite sheet processing failed")?;
-
-            let (ow, oh) = (result.width(), result.height());
-            eprintln!("Output: {}x{}", ow, oh);
-
-            save_image(&result, &output_path)?;
-            eprintln!("Saved: {}", output_path.display());
+            )?
         }
         (None, None) => {
-            // Auto-split mode
             use normalize_pixelart::spritesheet::{process_sheet_auto, AutoSplitConfig};
 
             let bg_color = args.pipeline.bg_color.or(file_options.bg_color);
@@ -266,98 +430,169 @@ fn run_sheet_command(
                 pad: args.pad.or(config_file.sheet.pad).unwrap_or(0),
             };
 
-            let (sheet, tiles, tile_w, tile_h) =
-                process_sheet_auto(&image, &auto_config, pipeline_config.as_ref())
-                    .context("Auto-split sprite sheet processing failed")?;
-
-            let (ow, oh) = (sheet.width(), sheet.height());
-            eprintln!(
-                "Output: {}x{} ({} sprites, {}x{} each)",
-                ow,
-                oh,
-                tiles.len(),
-                tile_w,
-                tile_h
-            );
-
-            save_image(&sheet, &output_path)?;
-            eprintln!("Saved: {}", output_path.display());
-
-            // Optionally save individual sprite files
-            if let Some(ref dir) = args.output_dir {
-                std::fs::create_dir_all(dir).with_context(|| {
-                    format!("Failed to create output directory: {}", dir.display())
-                })?;
-                for tile in &tiles {
-                    let filename = format!("sprite_{:02}_{:02}.png", tile.row, tile.col);
-                    let path = dir.join(&filename);
-                    save_image(&tile.image, &path)?;
-                }
-                eprintln!("Saved {} individual sprites to {}", tiles.len(), dir.display());
-            }
+            process_sheet_auto(&image, &auto_config, pipeline_config.as_ref())?
         }
         _ => {
-            bail!(
-                "Either both --tile-width and --tile-height must be specified (fixed grid mode), \
-                 or neither (auto-split mode)."
+            return Err(NormalizeError::InvalidInput(
+                "either both --tile-width and --tile-height must be specified (fixed grid \
+                 mode), or neither (auto-split mode)"
+                    .to_string(),
+            ));
+        }
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    reporter.info(format_args!(
+        "Output: {}x{} ({} sprites, {}x{} each)",
+        sheet.width(),
+        sheet.height(),
+        tiles.len(),
+        tile_w,
+        tile_h
+    ));
+
+    save_image(&sheet, &output_path)?;
+    reporter.info(format_args!("Saved: {}", output_path.display()));
+
+    // Optionally save individual sprite files
+    let mut sprites_dir = None;
+    if let Some(ref dir) = args.output_dir {
+        std::fs::create_dir_all(dir).map_err(|source| NormalizeError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        for tile in &tiles {
+            let filename = format!("sprite_{:02}_{:02}.png", tile.row, tile.col);
+            let path = dir.join(&filename);
+            save_image(&tile.image, &path)?;
+        }
+        reporter.info(format_args!(
+            "Saved {} individual sprites to {}",
+            tiles.len(),
+            dir.display()
+        ));
+        sprites_dir = Some(dir.display().to_string());
+    }
+
+    let report = SheetReport {
+        process: ProcessReport {
+            input: args.input.display().to_string(),
+            output: output_path.display().to_string(),
+            grid: None,
+            grid_best_guess: None,
+            logical_size: None,
+            output_size: [sheet.width(), sheet.height()],
+            palette: palette_label,
+            colors_before: None,
+            colors_after: None,
+            aa_pixels_changed: None,
+            aa_passes: 0,
+            bg_removed: false,
+            bg_color: None,
+            bg_pixels_removed: None,
+            dither_pairs: Vec::new(),
+            low_confidence_blocks: 0,
+            total_blocks: 0,
+            warnings: if grid_overridden {
+                Vec::new()
+            } else {
+                vec!["per-tile pipeline details are not aggregated for sheets".to_string()]
+            },
+            duration_ms,
+        },
+        sprites: tiles.len() as u32,
+        tile_size: [tile_w, tile_h],
+        sprites_dir,
+    };
+    reporter.emit(&report);
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_palette_list(reporter: &Reporter) -> Result<ExitCode> {
+    reporter.info("Built-in palettes:\n");
+    if reporter.is_json() {
+        let doc: Vec<serde_json::Value> = palettes::ALL_PALETTES
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "slug": p.slug,
+                    "name": p.name,
+                    "colors": p.colors.len(),
+                })
+            })
+            .collect();
+        reporter.emit(&doc);
+    } else {
+        for pal in palettes::ALL_PALETTES {
+            println!(
+                "  {:<16} {:>3} colors  (--palette {})",
+                pal.name,
+                pal.colors.len(),
+                pal.slug
             );
         }
     }
-
-    Ok(())
-}
-
-fn run_palette_list() -> Result<()> {
-    eprintln!("Built-in palettes:\n");
-    for pal in palettes::ALL_PALETTES {
-        println!(
-            "  {:<16} {:>3} colors  (--palette {})",
-            pal.name,
-            pal.colors.len(),
-            pal.slug
-        );
-    }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(feature = "lospec")]
-fn run_palette_fetch(args: normalize_pixelart::cli::PaletteFetchArgs) -> Result<()> {
+fn run_palette_fetch(
+    args: normalize_pixelart::cli::PaletteFetchArgs,
+    reporter: &Reporter,
+) -> Result<ExitCode> {
     use normalize_pixelart::color::lospec;
 
-    eprintln!("Fetching palette '{}' from Lospec...", args.slug);
+    reporter.info(format_args!("Fetching palette '{}' from Lospec...", args.slug));
     let pal = lospec::fetch_lospec_palette(&args.slug)?;
 
-    eprintln!("{} ({} colors)\n", pal.name, pal.colors.len());
-    for color in &pal.colors {
-        println!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
+    reporter.info(format_args!("{} ({} colors)", pal.name, pal.colors.len()));
+    if reporter.is_json() {
+        let doc = serde_json::json!({
+            "name": pal.name,
+            "slug": pal.slug,
+            "colors": pal.colors.iter().map(|c| hex(*c)).collect::<Vec<_>>(),
+        });
+        reporter.emit(&doc);
+    } else {
+        for color in &pal.colors {
+            println!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]);
+        }
     }
 
     if let Some(ref output) = args.output {
         let content = lospec::palette_to_hex_string(&pal);
-        std::fs::write(output, content)
-            .with_context(|| format!("Failed to write palette file: {}", output.display()))?;
-        eprintln!("\nSaved palette to {}", output.display());
+        std::fs::write(output, content).map_err(|source| NormalizeError::Io {
+            path: output.clone(),
+            source,
+        })?;
+        reporter.info(format_args!("Saved palette to {}", output.display()));
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn run_palette_extract(args: normalize_pixelart::cli::PaletteExtractArgs) -> Result<()> {
+fn run_palette_extract(
+    args: normalize_pixelart::cli::PaletteExtractArgs,
+    reporter: &Reporter,
+) -> Result<ExitCode> {
     use normalize_pixelart::color::kmeans::{kmeans_weighted, weighted_medoids, KmeansConfig};
     use normalize_pixelart::color::oklab::rgba_to_oklab;
     use normalize_pixelart::image_util::histogram::ColorHistogram;
 
     let image = load_image(&args.input)?;
-    eprintln!(
+    reporter.info(format_args!(
         "Extracting {} colors from {}...",
         args.colors,
         args.input.display()
-    );
+    ));
 
     // Weighted k-means over unique opaque colors (exact — no subsampling).
     let entries = ColorHistogram::from_image(&image).opaque_rgb_counts();
     if entries.is_empty() {
-        bail!("Image has no opaque pixels");
+        return Err(NormalizeError::Palette(
+            "image has no opaque pixels".to_string(),
+        ));
     }
     let points: Vec<palette::Oklab> = entries
         .iter()
@@ -388,16 +623,27 @@ fn run_palette_extract(args: normalize_pixelart::cli::PaletteExtractArgs) -> Res
         })
         .collect();
     hex_lines.sort();
-    for hex in &hex_lines {
-        println!("#{}", hex);
+
+    if reporter.is_json() {
+        let doc = serde_json::json!({
+            "input": args.input.display().to_string(),
+            "colors": hex_lines.iter().map(|h| format!("#{}", h)).collect::<Vec<_>>(),
+        });
+        reporter.emit(&doc);
+    } else {
+        for hex_line in &hex_lines {
+            println!("#{}", hex_line);
+        }
     }
 
     if let Some(ref output) = args.output {
         let content = hex_lines.join("\n") + "\n";
-        std::fs::write(output, content)
-            .with_context(|| format!("Failed to write palette file: {}", output.display()))?;
-        eprintln!("Saved palette to {}", output.display());
+        std::fs::write(output, content).map_err(|source| NormalizeError::Io {
+            path: output.clone(),
+            source,
+        })?;
+        reporter.info(format_args!("Saved palette to {}", output.display()));
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

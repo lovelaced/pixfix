@@ -27,6 +27,11 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with = "config")]
     pub no_config: bool,
 
+    /// Emit one machine-readable JSON result document to stdout; progress
+    /// events go to stderr as NDJSON
+    #[arg(long, global = true)]
+    pub json: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -35,6 +40,8 @@ pub struct Cli {
 pub enum Commands {
     /// Process a single image
     Process(ProcessArgs),
+    /// Inspect an image (grid, background, colors) without writing anything
+    Analyze(AnalyzeArgs),
     /// Batch process a directory of images
     Batch(BatchArgs),
     /// Process a sprite sheet (split, normalize, reassemble)
@@ -44,6 +51,20 @@ pub enum Commands {
     /// Launch interactive TUI editor
     #[cfg(feature = "tui")]
     Tui(TuiArgs),
+}
+
+#[derive(Parser, Debug)]
+pub struct AnalyzeArgs {
+    /// Input image path
+    pub input: PathBuf,
+
+    /// Also preview sprite-sheet auto-splitting (reports the sprite count)
+    #[arg(long)]
+    pub sheet: bool,
+
+    /// Pipeline options (grid overrides etc. are honored)
+    #[command(flatten)]
+    pub pipeline: PipelineFlags,
 }
 
 #[cfg(feature = "tui")]

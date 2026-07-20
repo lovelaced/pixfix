@@ -20,7 +20,7 @@ license = "MIT"
 
 [features]
 default = ["lospec"]
-lospec = ["dep:ureq", "dep:serde_json", "dep:dirs"]
+lospec = ["dep:ureq", "dep:dirs"]
 tui = ["dep:ratatui", "dep:ratatui-image", "dep:crossterm", "dep:shellexpand"]
 
 [dependencies]
@@ -45,8 +45,9 @@ rayon = "1"
 anyhow = "1"
 thiserror = "2"
 
-# Config
+# Config + JSON reports
 serde = { workspace = true }
+serde_json = { workspace = true }
 toml = "0.8"
 
 # Batch processing
@@ -62,7 +63,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Lospec API (optional)
 ureq = { version = "3", optional = true }
-serde_json = { workspace = true, optional = true }
 dirs = { version = "6", optional = true }
 
 # TUI (optional)
