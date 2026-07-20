@@ -253,6 +253,7 @@ Output defaults to `<input>_normalized.png`.
 | `--no-grid-detect` | Skip grid detection (requires `--grid-size`) |
 | `--max-grid-candidate <N>` | Max pitch to test (default: scales with image size) |
 | `--coarsen <N>` | Multiply the final grid pitch by an integer (see below) |
+| `--min-confidence <0-1>` | Detection confidence floor (default: 0.35); below it the pipeline declines to snap and reports its best guess. Lower it for heavily anti-aliased images |
 
 **`--coarsen`, exactly:** detection finds the *render quantum* — the grid the
 generator physically painted on (often ~2px at 1024). The intended *artistic*

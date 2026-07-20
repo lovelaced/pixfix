@@ -284,6 +284,43 @@ fn fractional_pitch_detected_end_to_end() {
 }
 
 #[test]
+fn min_confidence_floor_is_adjustable() {
+    // Noise scores ~0 confidence; a floor of 0 must accept its best guess.
+    let dir = TempDir::new().unwrap();
+    let mut img = image::RgbaImage::new(64, 64);
+    let mut seed = 0xBADC0DEu32;
+    for p in img.pixels_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *p = image::Rgba([
+            (seed >> 8) as u8,
+            (seed >> 16) as u8,
+            (seed >> 24) as u8,
+            255,
+        ]);
+    }
+    let path = dir.path().join("noise.png");
+    img.save(&path).unwrap();
+
+    let strict = cmd()
+        .arg("analyze")
+        .arg(&path)
+        .arg("--json")
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&strict.get_output().stdout).unwrap();
+    assert!(doc["grid"].is_null(), "default floor declines noise");
+
+    let loose = cmd()
+        .arg("analyze")
+        .arg(&path)
+        .args(["--min-confidence", "0", "--json"])
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&loose.get_output().stdout).unwrap();
+    assert!(doc["grid"].is_object(), "floor 0 accepts anything");
+}
+
+#[test]
 fn coarsen_multiplies_detected_pitch() {
     let dir = TempDir::new().unwrap();
     let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);

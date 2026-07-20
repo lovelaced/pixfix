@@ -85,6 +85,10 @@ Grid:
   --grid-phase X,Y       force phase (requires --grid-size)
   --no-grid-detect       skip detection (requires --grid-size)
   --max-grid-candidate N max pitch searched (default scales with image)
+  --min-confidence 0..1  confidence floor (default 0.35) below which
+                         detection declines to snap and only reports its
+                         best guess; 0 accepts anything. Config key:
+                         [grid] min_confidence.
   --coarsen N            multiply the FINAL pitch (auto-detected or from
                          --grid-size) by an integer >= 1. Exact semantics:
                          detection finds the render quantum (the grid the

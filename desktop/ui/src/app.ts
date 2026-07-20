@@ -90,6 +90,8 @@ interface ProcessConfig {
   gridPhaseX: number | null;
   gridPhaseY: number | null;
   maxGridCandidate: number | null;
+  coarsen: number | null;
+  minConfidence: number | null;
   noGridDetect: boolean;
   downscaleMode: string;
   aaThreshold: number | null;
@@ -117,6 +119,8 @@ interface AppConfig {
   gridPhaseX: number | null;
   gridPhaseY: number | null;
   maxGridCandidate: number;
+  coarsen: number | null;
+  minConfidence: number | null;
   noGridDetect: boolean;
   downscaleMode: string;
   aaThreshold: number | null;
@@ -198,6 +202,8 @@ const state: AppState = {
     gridPhaseX: null,
     gridPhaseY: null,
     maxGridCandidate: 32,
+    coarsen: null,
+    minConfidence: null,
     noGridDetect: false,
     downscaleMode: 'snap',
     aaThreshold: null,
@@ -303,6 +309,18 @@ function getSettings(): SettingEntry[] {
       changed: c.noGridDetect,
     },
     {
+      key: 'coarsen', label: 'Coarsen',
+      value: c.coarsen === null ? 'off' : c.coarsen + 'x',
+      help: 'Multiply the final grid pitch by an integer. Detection finds the grid the generator rendered on; the intended pixel-art resolution is often 2x or more coarser. Phase is preserved.',
+      changed: c.coarsen !== null,
+    },
+    {
+      key: 'minConfidence', label: 'Min Confidence',
+      value: c.minConfidence === null ? '0.35' : c.minConfidence.toFixed(2),
+      help: 'Confidence floor below which grid detection declines to snap (0.0–1.0, default 0.35). Lower it to accept shakier grids on heavily anti-aliased images.',
+      changed: c.minConfidence !== null,
+    },
+    {
       key: 'maxGridCandidate', label: 'Max Grid',
       value: String(c.maxGridCandidate),
       help: 'Maximum grid size to test during auto-detection (default: 32).',
@@ -386,7 +404,7 @@ function getSettings(): SettingEntry[] {
     {
       key: 'chromaKey', label: 'Chroma Key',
       value: c.chromaKey === null ? 'off' : c.chromaKey,
-      help: 'Green-screen style removal: this exact color becomes transparent everywhere in the image, independent of background detection.',
+      help: 'Green-screen style removal: these colors become transparent everywhere in the image, independent of background detection. Comma-separate multiple keys (#FF00FF, #00FF00).',
       changed: c.chromaKey !== null,
     },
     { section: 'Output' },
@@ -646,7 +664,7 @@ const SELECT_SETTINGS = ['downscaleMode', 'paletteName'];
 // Settings that are boolean toggles
 const BOOLEAN_SETTINGS = ['removeBg', 'floodFill', 'noGridDetect', 'noQuantize'];
 // Settings that require Enter-to-edit (text/numeric input)
-const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'chromaKey', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
+const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'coarsen', 'minConfidence', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'chromaKey', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
 // Settings that open a file dialog instead of editing
 const FILE_SETTINGS = ['paletteFile'];
 // Nullable settings — can be turned off (null) with a clear button
@@ -804,6 +822,14 @@ function renderInlineInput(key: string): string {
       const val = c.gridPhaseY === null ? '' : c.gridPhaseY;
       return `<input class="setting-inline-input" type="text" value="${val}" placeholder="auto" data-key="${key}">`;
     }
+    case 'coarsen': {
+      const val = c.coarsen === null ? '' : c.coarsen;
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="off" data-key="${key}">`;
+    }
+    case 'minConfidence': {
+      const val = c.minConfidence === null ? '' : c.minConfidence.toFixed(2);
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="0.35" data-key="${key}">`;
+    }
     case 'maxGridCandidate': {
       return `<input class="setting-inline-input" type="text" value="${c.maxGridCandidate}" data-key="${key}">`;
     }
@@ -904,6 +930,8 @@ function clearSetting(key: string): void {
       break;
     case 'bgColor': c.bgColor = null; break;
     case 'chromaKey': c.chromaKey = null; break;
+    case 'coarsen': c.coarsen = null; break;
+    case 'minConfidence': c.minConfidence = null; break;
     case 'borderThreshold': c.borderThreshold = null; break;
     case 'outputScale': c.outputScale = null; break;
     case 'outputWidth': c.outputWidth = null; break;
@@ -942,6 +970,14 @@ function commitEdit(key: string, rawValue: string): void {
         if (!isNaN(n) && n >= 0) c.gridPhaseY = n;
       }
       break;
+    case 'coarsen': {
+      const val = c.coarsen === null ? '' : c.coarsen;
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="off" data-key="${key}">`;
+    }
+    case 'minConfidence': {
+      const val = c.minConfidence === null ? '' : c.minConfidence.toFixed(2);
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="0.35" data-key="${key}">`;
+    }
     case 'maxGridCandidate': {
       const n = parseInt(val);
       if (!isNaN(n) && n >= 2) c.maxGridCandidate = Math.min(64, n);
@@ -989,6 +1025,22 @@ function commitEdit(key: string, rawValue: string): void {
         if (/^#[0-9A-Fa-f]{6}$/.test(chromaHex)) {
           c.chromaKey = chromaHex.toUpperCase();
         }
+      }
+      break;
+    case 'coarsen':
+      if (val === '' || val === 'off') {
+        c.coarsen = null;
+      } else {
+        const n = parseInt(val, 10);
+        if (!isNaN(n) && n >= 1) c.coarsen = Math.min(16, n);
+      }
+      break;
+    case 'minConfidence':
+      if (val === '' || val === 'auto') {
+        c.minConfidence = null;
+      } else {
+        const n = parseFloat(val);
+        if (!isNaN(n)) c.minConfidence = Math.max(0.0, Math.min(1.0, n));
       }
       break;
     case 'borderThreshold':
@@ -1195,6 +1247,8 @@ function buildProcessConfig(): ProcessConfig {
     gridPhaseX: c.gridPhaseX,
     gridPhaseY: c.gridPhaseY,
     maxGridCandidate: c.maxGridCandidate === 32 ? null : c.maxGridCandidate,
+    coarsen: c.coarsen,
+    minConfidence: c.minConfidence,
     noGridDetect: c.noGridDetect,
     downscaleMode: c.downscaleMode,
     aaThreshold: c.aaThreshold,

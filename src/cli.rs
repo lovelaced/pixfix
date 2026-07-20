@@ -113,6 +113,12 @@ pub struct PipelineFlags {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub coarsen: Option<u32>,
 
+    /// Confidence floor (0.0-1.0) below which detection declines to snap
+    /// and only reports its best guess [default: 0.35]. Lower it to accept
+    /// shakier grids on heavily anti-aliased images; 0 accepts anything.
+    #[arg(long)]
+    pub min_confidence: Option<f32>,
+
     // --- Downscale ---
     /// Downscale mode [default: snap, which preserves dithering]
     #[arg(long, value_enum)]
@@ -249,6 +255,7 @@ impl PipelineFlags {
             max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
             coarsen: self.coarsen,
+            min_confidence: self.min_confidence,
             downscale_mode: self.downscale_mode,
             keep_alpha: self.keep_alpha.then_some(true),
             logical_output: self.logical_size.then_some(true),

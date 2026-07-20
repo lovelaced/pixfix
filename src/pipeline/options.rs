@@ -53,6 +53,7 @@ pub struct PipelineOptions {
     pub max_grid_candidate: Option<u32>,
     pub no_grid_detect: Option<bool>,
     pub coarsen: Option<u32>,
+    pub min_confidence: Option<f32>,
     // Downscale
     pub downscale_mode: Option<DownscaleMode>,
     pub keep_alpha: Option<bool>,
@@ -89,6 +90,7 @@ impl PipelineOptions {
             max_grid_candidate: self.max_grid_candidate.or(lower.max_grid_candidate),
             no_grid_detect: self.no_grid_detect.or(lower.no_grid_detect),
             coarsen: self.coarsen.or(lower.coarsen),
+            min_confidence: self.min_confidence.or(lower.min_confidence),
             downscale_mode: self.downscale_mode.or(lower.downscale_mode),
             keep_alpha: self.keep_alpha.or(lower.keep_alpha),
             logical_output: self.logical_output.or(lower.logical_output),
@@ -138,6 +140,15 @@ impl PipelineOptions {
             }
         }
 
+        if let Some(m) = self.min_confidence {
+            if !(0.0..=1.0).contains(&m) {
+                return Err(NormalizeError::Config(format!(
+                    "--min-confidence must be between 0.0 and 1.0, got {}",
+                    m
+                )));
+            }
+        }
+
         let skip_detect = self.no_grid_detect.unwrap_or(false);
         if skip_detect && self.grid_size.is_none() {
             return Err(NormalizeError::Config(
@@ -177,7 +188,7 @@ impl PipelineOptions {
                 override_phase: self.grid_phase,
                 override_grid: None,
                 max_candidate: self.max_grid_candidate,
-                min_confidence: 0.35,
+                min_confidence: self.min_confidence.unwrap_or(0.35),
                 coarsen: self.coarsen.unwrap_or(1),
                 skip: skip_detect,
             },
@@ -277,6 +288,7 @@ impl crate::config::ConfigFile {
             max_grid_candidate: self.grid.max_candidate,
             no_grid_detect: self.grid.skip,
             coarsen: self.grid.coarsen,
+            min_confidence: self.grid.min_confidence,
             downscale_mode: None,
             keep_alpha: None,
             logical_output: None,

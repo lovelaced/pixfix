@@ -28,6 +28,7 @@ pub struct GridConfig {
     pub phase_y: Option<u32>,
     pub max_candidate: Option<u32>,
     pub coarsen: Option<u32>,
+    pub min_confidence: Option<f32>,
     pub skip: Option<bool>,
 }
 

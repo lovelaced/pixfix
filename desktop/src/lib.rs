@@ -77,6 +77,10 @@ struct ProcessConfig {
     flood_fill: bool,
     #[serde(default)]
     chroma_key: Option<String>,
+    #[serde(default)]
+    coarsen: Option<u32>,
+    #[serde(default)]
+    min_confidence: Option<f32>,
     output_scale: Option<u32>,
     output_width: Option<u32>,
     output_height: Option<u32>,
@@ -146,7 +150,8 @@ impl ProcessConfig {
             },
             max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
-            coarsen: None,
+            coarsen: self.coarsen.filter(|&c| c >= 1),
+            min_confidence: self.min_confidence,
             downscale_mode: Some(downscale_mode),
             keep_alpha: None,
             logical_output: None,
