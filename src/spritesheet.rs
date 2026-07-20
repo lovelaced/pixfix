@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use anyhow::Result;
+use crate::error::{NormalizeError, Result};
 use image::{GenericImageView, Rgba, RgbaImage};
 use rayon::prelude::*;
 use tracing::info;
@@ -166,15 +166,15 @@ pub fn process_sheet(
     let tiles = split_sheet(image, tile_w, tile_h, spacing, margin);
 
     if tiles.is_empty() {
-        anyhow::bail!(
-            "No tiles found in {}x{} image with tile size {}x{}, spacing {}, margin {}",
+        return Err(NormalizeError::InvalidInput(format!(
+            "no tiles found in {}x{} image with tile size {}x{}, spacing {}, margin {}",
             image.width(),
             image.height(),
             tile_w,
             tile_h,
             spacing,
             margin
-        );
+        )));
     }
 
     let tile_config = make_tile_config(image, config);
@@ -628,14 +628,14 @@ pub fn auto_split_sheet(
     );
 
     if row_bands.is_empty() || col_bands.is_empty() {
-        anyhow::bail!(
-            "No sprite regions detected in {}x{} image (found {} row bands, {} col bands). \
+        return Err(NormalizeError::InvalidInput(format!(
+            "no sprite regions detected in {}x{} image (found {} row bands, {} col bands). \
              Try adjusting --separator-threshold or --min-sprite-size.",
             image.width(),
             image.height(),
             row_bands.len(),
             col_bands.len(),
-        );
+        )));
     }
 
     let (tiles, tile_w, tile_h) = extract_cells(
@@ -649,11 +649,11 @@ pub fn auto_split_sheet(
     );
 
     if tiles.is_empty() {
-        anyhow::bail!(
-            "All detected cells were empty or below minimum size ({}px). \
+        return Err(NormalizeError::InvalidInput(format!(
+            "all detected cells were empty or below minimum size ({}px). \
              Try reducing --min-sprite-size.",
             config.min_sprite_size
-        );
+        )));
     }
 
     info!(

@@ -207,14 +207,20 @@ pub const ENDESGA_64: PredefinedPalette = PredefinedPalette {
 };
 
 /// Load a palette from a .hex file (one hex color per line, e.g., "FF0000").
-pub fn load_hex_file(path: &std::path::Path) -> Result<Vec<[u8; 3]>, String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read palette file {}: {}", path.display(), e))?;
+pub fn load_hex_file(path: &std::path::Path) -> crate::error::Result<Vec<[u8; 3]>> {
+    let content = std::fs::read_to_string(path).map_err(|e| {
+        crate::error::NormalizeError::Palette(format!(
+            "failed to read palette file {}: {}",
+            path.display(),
+            e
+        ))
+    })?;
     parse_hex_palette(&content)
 }
 
 /// Parse hex palette text (one color per line, "#RRGGBB" or "RRGGBB").
-pub fn parse_hex_palette(content: &str) -> Result<Vec<[u8; 3]>, String> {
+pub fn parse_hex_palette(content: &str) -> crate::error::Result<Vec<[u8; 3]>> {
+    use crate::error::NormalizeError;
     let mut colors = Vec::new();
     for (i, line) in content.lines().enumerate() {
         let line = line.trim();
@@ -223,18 +229,24 @@ pub fn parse_hex_palette(content: &str) -> Result<Vec<[u8; 3]>, String> {
         }
         let hex = line.trim_start_matches('#');
         if hex.len() != 6 {
-            return Err(format!("Line {}: invalid hex color '{}'", i + 1, line));
+            return Err(NormalizeError::Palette(format!(
+                "line {}: invalid hex color '{}'",
+                i + 1,
+                line
+            )));
         }
         let r = u8::from_str_radix(&hex[0..2], 16)
-            .map_err(|e| format!("Line {}: {}", i + 1, e))?;
+            .map_err(|e| NormalizeError::Palette(format!("line {}: {}", i + 1, e)))?;
         let g = u8::from_str_radix(&hex[2..4], 16)
-            .map_err(|e| format!("Line {}: {}", i + 1, e))?;
+            .map_err(|e| NormalizeError::Palette(format!("line {}: {}", i + 1, e)))?;
         let b = u8::from_str_radix(&hex[4..6], 16)
-            .map_err(|e| format!("Line {}: {}", i + 1, e))?;
+            .map_err(|e| NormalizeError::Palette(format!("line {}: {}", i + 1, e)))?;
         colors.push([r, g, b]);
     }
     if colors.is_empty() {
-        return Err("Palette file contains no colors".to_string());
+        return Err(NormalizeError::Palette(
+            "palette file contains no colors".to_string(),
+        ));
     }
     Ok(colors)
 }

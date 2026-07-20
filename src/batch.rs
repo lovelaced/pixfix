@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
+
+use crate::error::{NormalizeError, Result};
 
 use crate::image_util::io::{load_image, save_image};
 use crate::pipeline::{run_pipeline, PipelineConfig};
@@ -24,8 +25,13 @@ pub fn resolve_inputs(pattern: &str) -> Result<Vec<PathBuf>> {
         let mut files = Vec::new();
         for ext in &["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
             let glob_pattern = format!("{}/*.{}", path.display(), ext);
-            for entry in glob::glob(&glob_pattern)? {
-                files.push(entry?);
+            for entry in glob::glob(&glob_pattern)
+                .map_err(|e| NormalizeError::InvalidInput(format!("bad glob pattern: {}", e)))?
+            {
+                files.push(entry.map_err(|e| NormalizeError::Io {
+                    path: e.path().to_path_buf(),
+                    source: e.into_error(),
+                })?);
             }
         }
         files.sort();
@@ -33,7 +39,8 @@ pub fn resolve_inputs(pattern: &str) -> Result<Vec<PathBuf>> {
     }
 
     // Otherwise treat as a glob pattern
-    let mut files: Vec<PathBuf> = glob::glob(pattern)?
+    let mut files: Vec<PathBuf> = glob::glob(pattern)
+        .map_err(|e| NormalizeError::InvalidInput(format!("bad glob pattern: {}", e)))?
         .filter_map(|e| e.ok())
         .filter(|p| p.is_file())
         .collect();
@@ -70,7 +77,7 @@ pub fn run_batch(
             .progress_chars("##-"),
     );
 
-    let results: Vec<Result<(), (PathBuf, String)>> = inputs
+    let results: Vec<std::result::Result<(), (PathBuf, String)>> = inputs
         .par_iter()
         .map(|input_path| {
             let out = output_path_for(input_path, output_dir);
@@ -83,7 +90,7 @@ pub fn run_batch(
                 ));
             }
 
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> std::result::Result<(), String> {
                 let image = load_image(input_path)
                     .map_err(|e| format!("Failed to load: {}", e))?;
                 let state = run_pipeline(image, config)

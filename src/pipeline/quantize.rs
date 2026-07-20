@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use crate::error::{NormalizeError, Result};
 use image::Rgba;
 use palette::Oklab;
 use tracing::info;
@@ -57,11 +57,11 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
         let pal = palettes::find_palette(name)
             .ok_or_else(|| {
                 let available: Vec<&str> = palettes::ALL_PALETTES.iter().map(|p| p.slug).collect();
-                anyhow::anyhow!(
-                    "Unknown palette '{}'. Available: {}",
+                NormalizeError::Palette(format!(
+                    "unknown palette '{}'. Available: {}",
                     name,
                     available.join(", ")
-                )
+                ))
             })?;
         info!(palette = pal.name, colors = pal.colors.len(), "Using predefined palette");
         (palette_to_oklab(pal.colors), palette_to_rgba(pal.colors))
@@ -72,7 +72,10 @@ pub fn quantize_colors(state: &mut PipelineState, config: &QuantizeConfig) -> Re
     } else if let Some(num) = config.num_colors {
         // Mode 3: Auto-extract via k-means
         if num < 2 {
-            bail!("Number of colors must be >= 2, got {}", num);
+            return Err(NormalizeError::Palette(format!(
+                "number of colors must be >= 2, got {}",
+                num
+            )));
         }
         info!(target_colors = num, "Auto-extracting palette via k-means");
         extract_palette(state, num as usize, config.max_samples, config.max_iterations)?
@@ -123,7 +126,9 @@ fn extract_palette(
         .collect();
 
     if all_colors.is_empty() {
-        bail!("No opaque pixels to extract palette from");
+        return Err(NormalizeError::Palette(
+            "no opaque pixels to extract palette from".to_string(),
+        ));
     }
 
     // Subsample for speed

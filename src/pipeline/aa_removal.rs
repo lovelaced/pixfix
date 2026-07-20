@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::Result;
 use image::Rgba;
 use palette::Oklab;
 use rayon::prelude::*;

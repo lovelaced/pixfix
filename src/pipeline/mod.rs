@@ -4,7 +4,7 @@ pub mod downscale;
 pub mod grid_detect;
 pub mod quantize;
 
-use anyhow::Result;
+use crate::error::Result;
 use image::RgbaImage;
 use tracing::info;
 

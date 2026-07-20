@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use crate::error::{NormalizeError, Result};
 use image::{Rgba, RgbaImage};
 use std::collections::HashMap;
 use tracing::info;
@@ -38,7 +38,7 @@ impl std::fmt::Display for DownscaleMode {
 
 impl std::str::FromStr for DownscaleMode {
     type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             "snap" | "s" => Ok(DownscaleMode::Snap),
             "center-weighted" | "center_weighted" | "cw" => Ok(DownscaleMode::CenterWeighted),
@@ -80,14 +80,11 @@ pub fn majority_vote_downscale(
     let blocks_h = (height - phase_y) / grid_size;
 
     if blocks_w == 0 || blocks_h == 0 {
-        bail!(
-            "Image {}x{} with grid size {} and phase ({},{}) produces no output pixels",
+        return Err(NormalizeError::ImageTooSmall {
             width,
             height,
             grid_size,
-            phase_x,
-            phase_y
-        );
+        });
     }
 
     if mode == DownscaleMode::Snap {

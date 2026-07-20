@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::Result;
 use palette::Oklab;
 use rayon::prelude::*;
 use tracing::{debug, info};

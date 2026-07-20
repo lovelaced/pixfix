@@ -1,4 +1,4 @@
-use anyhow::Result;
+use crate::error::Result;
 use image::{Rgba, RgbaImage};
 use std::collections::VecDeque;
 use tracing::info;

@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use crate::error::{NormalizeError, Result};
+
 /// Result of a Lospec palette fetch.
 pub struct LospecPalette {
     pub name: String,
@@ -16,7 +18,11 @@ pub struct LospecPalette {
 ///
 /// Checks the local cache first. On cache miss, fetches from the Lospec API
 /// and saves to cache for future use.
-pub fn fetch_lospec_palette(slug: &str) -> Result<LospecPalette, String> {
+pub fn fetch_lospec_palette(slug: &str) -> Result<LospecPalette> {
+    fetch_inner(slug).map_err(NormalizeError::Lospec)
+}
+
+fn fetch_inner(slug: &str) -> std::result::Result<LospecPalette, String> {
     // Check cache first
     if let Some(cached) = load_cached(slug) {
         return Ok(cached);
@@ -75,7 +81,7 @@ pub fn fetch_lospec_palette(slug: &str) -> Result<LospecPalette, String> {
 }
 
 /// Parse a hex color string (with or without '#') into [R, G, B].
-fn parse_hex_rgb(hex: &str) -> Result<[u8; 3], String> {
+fn parse_hex_rgb(hex: &str) -> std::result::Result<[u8; 3], String> {
     let hex = hex.trim().trim_start_matches('#');
     if hex.len() != 6 {
         return Err(format!("Invalid hex color: '{}' (expected 6 hex digits)", hex));
@@ -129,7 +135,7 @@ fn load_cached(slug: &str) -> Option<LospecPalette> {
 }
 
 /// Save a palette to the cache directory.
-fn save_to_cache(slug: &str, name: &str, colors: &[[u8; 3]]) -> Result<(), String> {
+fn save_to_cache(slug: &str, name: &str, colors: &[[u8; 3]]) -> std::result::Result<(), String> {
     let dir = cache_dir().ok_or_else(|| "Could not determine cache directory".to_string())?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create cache directory: {}", e))?;

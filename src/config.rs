@@ -1,6 +1,7 @@
-use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::Path;
+
+use crate::error::{NormalizeError, Result};
 
 /// TOML configuration file structure.
 /// All fields are optional — CLI args override anything set here.
@@ -83,17 +84,19 @@ pub fn load_config(path: Option<&Path>) -> Result<ConfigFile> {
         return Ok(ConfigFile::default());
     }
 
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+    let content = std::fs::read_to_string(&path).map_err(|e| {
+        NormalizeError::Config(format!("failed to read config file {}: {}", path.display(), e))
+    })?;
 
-    let config: ConfigFile = toml::from_str(&content)
-        .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
+    let config: ConfigFile = toml::from_str(&content).map_err(|e| {
+        NormalizeError::Config(format!("failed to parse config file {}: {}", path.display(), e))
+    })?;
 
     Ok(config)
 }
 
 /// Parse a hex color string like "#FF0000" or "FF0000" into [r, g, b].
-pub fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
+pub fn parse_hex_color(s: &str) -> std::result::Result<[u8; 3], String> {
     let s = s.trim().trim_start_matches('#');
     if s.len() != 6 {
         return Err(format!("Invalid hex color '{}': must be 6 hex digits", s));
