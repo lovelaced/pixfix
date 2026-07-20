@@ -4,12 +4,9 @@ use tracing::info;
 
 use normalize_pixelart::cli::{Cli, Commands, PaletteAction, PipelineFlags, ProcessArgs};
 use normalize_pixelart::color::palettes;
-use normalize_pixelart::config::{load_config, parse_hex_color, ConfigFile};
+use normalize_pixelart::config::{load_config, ConfigFile, ConfigSource};
 use normalize_pixelart::image_util::io::{load_image, save_image};
-use normalize_pixelart::pipeline::{
-    AaRemovalConfig, BackgroundConfig, DownscaleMode, GridDetectConfig, PipelineConfig,
-    QuantizeConfig, run_pipeline,
-};
+use normalize_pixelart::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -34,8 +31,12 @@ fn main() -> Result<()> {
         .init();
 
     // Load config file
-    let config_file = load_config(cli.config.as_deref())
-        .context("Failed to load config file")?;
+    let (config_file, config_source) = load_config(cli.config.as_deref(), cli.no_config)?;
+    match &config_source {
+        ConfigSource::Explicit(p) => info!(path = %p.display(), "Using config file"),
+        ConfigSource::Discovered(p) => info!(path = %p.display(), "Using discovered config file"),
+        ConfigSource::None => {}
+    }
 
     match cli.command {
         Commands::Process(args) => run_process(args, &config_file),
@@ -49,110 +50,27 @@ fn main() -> Result<()> {
         },
         #[cfg(feature = "tui")]
         Commands::Tui(args) => {
-            let (config, _) = build_pipeline_config(&args.pipeline, &config_file)?;
+            let config = build_config(&args.pipeline, &config_file)?;
             normalize_pixelart::tui::run_tui(args.input, config)
         }
     }
 }
 
-/// Build a PipelineConfig from shared PipelineFlags + config file.
-fn build_pipeline_config(
-    flags: &PipelineFlags,
-    config_file: &ConfigFile,
-) -> Result<(PipelineConfig, Option<Vec<[u8; 3]>>)> {
-    // Load custom palette: --palette-file takes priority over --lospec
-    let custom_palette = if let Some(ref path) = flags.palette_file {
-        let colors = palettes::load_hex_file(path)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        eprintln!("Loaded {} colors from {}", colors.len(), path.display());
-        Some(colors)
-    } else {
-        None
-    };
-
-    #[cfg(feature = "lospec")]
-    let custom_palette = if custom_palette.is_none() {
-        if let Some(ref slug) = flags.lospec {
-            let pal = normalize_pixelart::color::lospec::fetch_lospec_palette(slug)
-                .map_err(|e| anyhow::anyhow!(e))?;
-            eprintln!("Lospec: {} ({} colors)", pal.name, pal.colors.len());
-            Some(pal.colors)
-        } else {
-            None
-        }
-    } else {
-        custom_palette
-    };
-
-    // Parse explicit background color
-    let bg_color = if let Some(ref hex) = flags.bg_color {
-        Some(parse_hex_color(hex).map_err(|e| anyhow::anyhow!(e))?)
-    } else if let Some(ref hex) = config_file.background.color {
-        Some(parse_hex_color(hex).map_err(|e| anyhow::anyhow!(e))?)
-    } else {
-        None
-    };
-
-    // Parse downscale mode
-    let downscale_mode: DownscaleMode = flags
-        .downscale_mode
-        .parse()
-        .map_err(|e: String| anyhow::anyhow!(e))?;
-
-    // AA removal: off by default, enabled only if --aa-threshold is specified
-    let (aa_threshold, aa_skip) = match flags.aa_threshold {
-        Some(t) => (t, false),
-        None => match config_file.aa.threshold {
-            Some(t) => (t, config_file.aa.skip.unwrap_or(false)),
-            None => (0.5, true),
-        },
-    };
-
-    let config = PipelineConfig {
-        grid: GridDetectConfig {
-            override_size: flags.grid_size.or(config_file.grid.size),
-            override_phase: flags.grid_phase,
-            max_candidate: config_file.grid.max_candidate.unwrap_or(flags.max_grid_candidate),
-            skip: flags.no_grid_detect || config_file.grid.skip.unwrap_or(false),
-        },
-        aa: AaRemovalConfig {
-            threshold: aa_threshold,
-            skip: aa_skip,
-        },
-        quantize: QuantizeConfig {
-            num_colors: flags.colors.or(config_file.quantize.colors),
-            palette_name: flags.palette.clone().or(config_file.quantize.palette.clone()),
-            custom_palette,
-            skip: flags.no_quantize || config_file.quantize.skip.unwrap_or(false),
-            ..Default::default()
-        },
-        background: BackgroundConfig {
-            enabled: flags.remove_bg || config_file.background.enabled.unwrap_or(false),
-            bg_color,
-            border_threshold: flags
-                .bg_threshold
-                .or(config_file.background.border_threshold)
-                .unwrap_or(0.4),
-            color_tolerance: flags
-                .bg_tolerance
-                .or(config_file.background.color_tolerance)
-                .unwrap_or(0.05),
-            flood_fill: !flags.no_flood_fill
-                && config_file.background.flood_fill.unwrap_or(true),
-        },
-        downscale_mode,
-        output_width: None,
-        output_height: None,
-    };
-
-    Ok((config, None))
+/// Assemble the pipeline config: CLI flags over config file over defaults.
+fn build_config(flags: &PipelineFlags, config_file: &ConfigFile) -> Result<PipelineConfig> {
+    let cli_options = flags.to_options()?;
+    let file_options = config_file.to_options()?;
+    Ok(resolve_pipeline_config(cli_options, file_options)?)
 }
 
 fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
     let output_path = args.output_path();
 
     // Check if output already exists
-    let overwrite = args.overwrite || config_file.output.overwrite.unwrap_or(false);
+    let overwrite = args
+        .overwrite_opt()
+        .or(config_file.output.overwrite)
+        .unwrap_or(false);
     if output_path.exists() && !overwrite {
         bail!(
             "Output file already exists: {}. Use --overwrite to replace.",
@@ -160,15 +78,17 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
         );
     }
 
+    // Build the config before touching the image so flag/config errors
+    // surface immediately.
+    let mut config = build_config(&args.pipeline, config_file)?;
+    config.output_width = args.target_width;
+    config.output_height = args.target_height;
+
     // Load the input image
     info!(path = %args.input.display(), "Loading image");
     let image = load_image(&args.input)?;
     let (w, h) = (image.width(), image.height());
     eprintln!("Loaded {}x{} image: {}", w, h, args.input.display());
-
-    let (mut config, _) = build_pipeline_config(&args.pipeline, config_file)?;
-    config.output_width = args.target_width;
-    config.output_height = args.target_height;
 
     // Run the pipeline
     let state = run_pipeline(image, &config).context("Pipeline execution failed")?;
@@ -203,7 +123,7 @@ fn run_batch_command(
     args: normalize_pixelart::cli::BatchArgs,
     config_file: &ConfigFile,
 ) -> Result<()> {
-    let (config, _) = build_pipeline_config(&args.pipeline, config_file)?;
+    let config = build_config(&args.pipeline, config_file)?;
 
     // Resolve input files via glob
     let inputs = normalize_pixelart::batch::resolve_inputs(&args.input)?;
@@ -217,12 +137,16 @@ fn run_batch_command(
     std::fs::create_dir_all(&args.output)
         .with_context(|| format!("Failed to create output directory: {}", args.output.display()))?;
 
-    let overwrite = args.overwrite || config_file.output.overwrite.unwrap_or(false);
+    let overwrite = args
+        .overwrite_opt()
+        .or(config_file.output.overwrite)
+        .unwrap_or(false);
     let result = normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, overwrite)?;
 
     eprintln!(
         "\nBatch complete: {} succeeded, {} failed",
-        result.succeeded, result.failed.len()
+        result.succeeded,
+        result.failed.len()
     );
     for (path, err) in &result.failed {
         eprintln!("  FAILED {}: {}", path.display(), err);
@@ -241,13 +165,24 @@ fn run_sheet_command(
 ) -> Result<()> {
     let output_path = args.output_path();
 
-    let overwrite = args.overwrite || config_file.output.overwrite.unwrap_or(false);
+    let overwrite = args
+        .overwrite_opt()
+        .or(config_file.output.overwrite)
+        .unwrap_or(false);
     if output_path.exists() && !overwrite {
         bail!(
             "Output file already exists: {}. Use --overwrite to replace.",
             output_path.display()
         );
     }
+
+    // Config assembly first so flag/config errors surface before image I/O.
+    let file_options = config_file.to_options()?;
+    let pipeline_config = if args.no_normalize {
+        None
+    } else {
+        Some(build_config(&args.pipeline, config_file)?)
+    };
 
     info!(path = %args.input.display(), "Loading sprite sheet");
     let image = load_image(&args.input)?;
@@ -257,7 +192,8 @@ fn run_sheet_command(
     match (args.tile_width, args.tile_height) {
         (Some(tw), Some(th)) => {
             // Original fixed-grid mode
-            let (config, _) = build_pipeline_config(&args.pipeline, config_file)?;
+            let config = pipeline_config
+                .ok_or_else(|| anyhow::anyhow!("--no-normalize is not supported in fixed-grid mode"))?;
 
             let (result, _tiles, _tw, _th) = normalize_pixelart::spritesheet::process_sheet(
                 &image,
@@ -277,21 +213,13 @@ fn run_sheet_command(
         }
         (None, None) => {
             // Auto-split mode
-            use normalize_pixelart::spritesheet::{AutoSplitConfig, process_sheet_auto};
+            use normalize_pixelart::spritesheet::{process_sheet_auto, AutoSplitConfig};
 
-            // Parse bg_color from pipeline flags or config
-            let bg_color = if let Some(ref hex) = args.pipeline.bg_color {
-                Some(parse_hex_color(hex).map_err(|e| anyhow::anyhow!(e))?)
-            } else if let Some(ref hex) = config_file.background.color {
-                Some(parse_hex_color(hex).map_err(|e| anyhow::anyhow!(e))?)
-            } else {
-                None
-            };
-
+            let bg_color = args.pipeline.bg_color.or(file_options.bg_color);
             let tolerance = args
                 .pipeline
                 .bg_tolerance
-                .or(config_file.background.color_tolerance)
+                .or(file_options.bg_color_tolerance)
                 .unwrap_or(0.05);
 
             let auto_config = AutoSplitConfig {
@@ -305,17 +233,7 @@ fn run_sheet_command(
                     .min_sprite_size
                     .or(config_file.sheet.min_sprite_size)
                     .unwrap_or(8),
-                pad: args
-                    .pad
-                    .or(config_file.sheet.pad)
-                    .unwrap_or(0),
-            };
-
-            let pipeline_config = if args.no_normalize {
-                None
-            } else {
-                let (config, _) = build_pipeline_config(&args.pipeline, config_file)?;
-                Some(config)
+                pad: args.pad.or(config_file.sheet.pad).unwrap_or(0),
             };
 
             let (sheet, tiles, tile_w, tile_h) =
@@ -323,15 +241,23 @@ fn run_sheet_command(
                     .context("Auto-split sprite sheet processing failed")?;
 
             let (ow, oh) = (sheet.width(), sheet.height());
-            eprintln!("Output: {}x{} ({} sprites, {}x{} each)", ow, oh, tiles.len(), tile_w, tile_h);
+            eprintln!(
+                "Output: {}x{} ({} sprites, {}x{} each)",
+                ow,
+                oh,
+                tiles.len(),
+                tile_w,
+                tile_h
+            );
 
             save_image(&sheet, &output_path)?;
             eprintln!("Saved: {}", output_path.display());
 
             // Optionally save individual sprite files
             if let Some(ref dir) = args.output_dir {
-                std::fs::create_dir_all(dir)
-                    .with_context(|| format!("Failed to create output directory: {}", dir.display()))?;
+                std::fs::create_dir_all(dir).with_context(|| {
+                    format!("Failed to create output directory: {}", dir.display())
+                })?;
                 for tile in &tiles {
                     let filename = format!("sprite_{:02}_{:02}.png", tile.row, tile.col);
                     let path = dir.join(&filename);
@@ -354,7 +280,12 @@ fn run_sheet_command(
 fn run_palette_list() -> Result<()> {
     eprintln!("Built-in palettes:\n");
     for pal in palettes::ALL_PALETTES {
-        println!("  {:<16} {:>3} colors  (--palette {})", pal.name, pal.colors.len(), pal.slug);
+        println!(
+            "  {:<16} {:>3} colors  (--palette {})",
+            pal.name,
+            pal.colors.len(),
+            pal.slug
+        );
     }
     Ok(())
 }
@@ -364,8 +295,7 @@ fn run_palette_fetch(args: normalize_pixelart::cli::PaletteFetchArgs) -> Result<
     use normalize_pixelart::color::lospec;
 
     eprintln!("Fetching palette '{}' from Lospec...", args.slug);
-    let pal = lospec::fetch_lospec_palette(&args.slug)
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let pal = lospec::fetch_lospec_palette(&args.slug)?;
 
     eprintln!("{} ({} colors)\n", pal.name, pal.colors.len());
     for color in &pal.colors {
@@ -382,9 +312,7 @@ fn run_palette_fetch(args: normalize_pixelart::cli::PaletteFetchArgs) -> Result<
     Ok(())
 }
 
-fn run_palette_extract(
-    args: normalize_pixelart::cli::PaletteExtractArgs,
-) -> Result<()> {
+fn run_palette_extract(args: normalize_pixelart::cli::PaletteExtractArgs) -> Result<()> {
     use normalize_pixelart::color::kmeans::{kmeans_oklab, subsample};
     use normalize_pixelart::color::oklab::rgba_to_oklab;
     use palette::{IntoColor, Srgb};

@@ -23,6 +23,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
+    /// Ignore any config file, including one auto-discovered in the cwd
+    #[arg(long, global = true, conflicts_with = "config")]
+    pub no_config: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -54,7 +58,14 @@ pub struct TuiArgs {
 }
 
 /// Shared pipeline flags used by process, batch, and sheet commands.
+///
+/// Flags deliberately carry no clap defaults: an unset flag stays `None` so
+/// config-file values can fill in, and the hard defaults live in
+/// `PipelineOptions::into_config` only.
 #[derive(Parser, Debug, Clone)]
+#[command(group = clap::ArgGroup::new("palette_source")
+    .multiple(false)
+    .conflicts_with("no_quantize"))]
 pub struct PipelineFlags {
     // --- Grid Detection ---
     /// Override auto-detected grid size (pixels per logical pixel)
@@ -62,44 +73,44 @@ pub struct PipelineFlags {
     pub grid_size: Option<u32>,
 
     /// Override grid phase offset as "X,Y" (default: auto-detect)
-    #[arg(long, value_parser = parse_phase)]
+    #[arg(long, value_parser = parse_phase, requires = "grid_size")]
     pub grid_phase: Option<(u32, u32)>,
 
     /// Skip grid detection entirely (requires --grid-size)
-    #[arg(long)]
+    #[arg(long, requires = "grid_size")]
     pub no_grid_detect: bool,
 
-    /// Maximum grid size candidate to test during detection (default: 32)
-    #[arg(long, default_value = "32")]
-    pub max_grid_candidate: u32,
+    /// Maximum grid size candidate to test during detection [default: 32]
+    #[arg(long)]
+    pub max_grid_candidate: Option<u32>,
 
     // --- Downscale ---
-    /// Downscale mode: snap (default, preserves dithering), center-weighted, majority-vote, center-pixel
-    #[arg(long, default_value = "snap")]
-    pub downscale_mode: String,
+    /// Downscale mode [default: snap, which preserves dithering]
+    #[arg(long, value_enum)]
+    pub downscale_mode: Option<crate::pipeline::DownscaleMode>,
 
     // --- Anti-aliasing ---
     /// Enable AA removal with sensitivity 0.0-1.0 (off by default).
-    /// Lower = more aggressive. Only useful for cleanly upscaled pixel art.
+    /// Higher = more aggressive. Only useful for cleanly upscaled pixel art.
     #[arg(long)]
     pub aa_threshold: Option<f32>,
 
     // --- Color Quantization ---
-    /// Use a predefined palette (pico-8, sweetie-16, endesga-32, endesga-64, gameboy, nes)
-    #[arg(long)]
+    /// Use a predefined palette (see `palette list` for options)
+    #[arg(long, group = "palette_source", value_parser = parse_palette_name)]
     pub palette: Option<String>,
 
     /// Load a custom palette from a .hex file (one color per line)
-    #[arg(long)]
+    #[arg(long, group = "palette_source")]
     pub palette_file: Option<PathBuf>,
 
     /// Fetch a palette from Lospec by slug (e.g., "sweetie-16", "endesga-32")
     #[cfg(feature = "lospec")]
-    #[arg(long)]
+    #[arg(long, group = "palette_source")]
     pub lospec: Option<String>,
 
     /// Auto-extract palette with this many colors
-    #[arg(long)]
+    #[arg(long, group = "palette_source")]
     pub colors: Option<u32>,
 
     /// Skip color quantization entirely
@@ -108,23 +119,31 @@ pub struct PipelineFlags {
 
     // --- Background Removal ---
     /// Enable background detection and removal
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_remove_bg")]
     pub remove_bg: bool,
 
-    /// Explicit background color as hex (e.g., "FF00FF" or "#FF00FF")
-    #[arg(long)]
-    pub bg_color: Option<String>,
+    /// Disable background removal (overrides a config file that enables it)
+    #[arg(long, overrides_with = "remove_bg")]
+    pub no_remove_bg: bool,
 
-    /// Minimum fraction of border pixels for auto-detection (0.0-1.0, default: 0.4)
+    /// Explicit background color as hex (e.g., "FF00FF" or "#FF00FF")
+    #[arg(long, value_parser = parse_hex_color_arg)]
+    pub bg_color: Option<[u8; 3]>,
+
+    /// Minimum fraction of border pixels for auto-detection (0.0-1.0) [default: 0.4]
     #[arg(long)]
     pub bg_threshold: Option<f32>,
 
-    /// Color tolerance for background matching in OKLAB space (default: 0.05)
+    /// Color tolerance for background matching in OKLAB space [default: 0.05]
     #[arg(long)]
     pub bg_tolerance: Option<f32>,
 
+    /// Remove background with flood-fill from the border (the default)
+    #[arg(long, overrides_with = "no_flood_fill")]
+    pub flood_fill: bool,
+
     /// Use global replacement instead of flood-fill (removes interior bg too)
-    #[arg(long)]
+    #[arg(long, overrides_with = "flood_fill")]
     pub no_flood_fill: bool,
 }
 
@@ -162,41 +181,46 @@ impl PipelineFlags {
             self.colors.map(PaletteSource::AutoExtract)
         };
 
-        let bg_color = match self.bg_color {
-            Some(ref hex) => Some(
-                crate::config::parse_hex_color(hex)
-                    .map_err(NormalizeError::Config)?,
-            ),
-            None => None,
-        };
-
-        let downscale_mode = self
-            .downscale_mode
-            .parse()
-            .map(Some)
-            .map_err(NormalizeError::Config)?;
-
         Ok(PipelineOptions {
             grid_size: self.grid_size,
             grid_phase: self.grid_phase,
-            // NOTE: still always Some because of the clap default; becomes a
-            // real Option (so config files can win only when the flag is
-            // absent) when the flag defaults move into into_config().
-            max_grid_candidate: Some(self.max_grid_candidate),
+            max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
-            downscale_mode,
+            downscale_mode: self.downscale_mode,
             aa_threshold: self.aa_threshold,
             aa_skip: self.aa_threshold.map(|_| false),
             palette,
             no_quantize: self.no_quantize.then_some(true),
-            bg_enabled: self.remove_bg.then_some(true),
-            bg_color,
+            bg_enabled: self.bg_enabled(),
+            bg_color: self.bg_color,
             bg_border_threshold: self.bg_threshold,
             bg_color_tolerance: self.bg_tolerance,
-            bg_flood_fill: self.no_flood_fill.then_some(false),
+            bg_flood_fill: self.flood_fill_enabled(),
             output_width: None,
             output_height: None,
         })
+    }
+
+    /// Tri-state from the --remove-bg / --no-remove-bg pair.
+    pub fn bg_enabled(&self) -> Option<bool> {
+        if self.remove_bg {
+            Some(true)
+        } else if self.no_remove_bg {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Tri-state from the --flood-fill / --no-flood-fill pair.
+    pub fn flood_fill_enabled(&self) -> Option<bool> {
+        if self.flood_fill {
+            Some(true)
+        } else if self.no_flood_fill {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     #[cfg(feature = "lospec")]
@@ -228,8 +252,12 @@ pub struct ProcessArgs {
     pub target_height: Option<u32>,
 
     /// Overwrite output file if it exists
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_overwrite")]
     pub overwrite: bool,
+
+    /// Never overwrite outputs (overrides a config file that enables it)
+    #[arg(long, overrides_with = "overwrite")]
+    pub no_overwrite: bool,
 
     /// Pipeline options
     #[command(flatten)]
@@ -237,6 +265,10 @@ pub struct ProcessArgs {
 }
 
 impl ProcessArgs {
+    /// Tri-state from the --overwrite / --no-overwrite pair.
+    pub fn overwrite_opt(&self) -> Option<bool> {
+        overwrite_tristate(self.overwrite, self.no_overwrite)
+    }
     /// Compute the output path. Defaults to `<input>_normalized.png`.
     pub fn output_path(&self) -> PathBuf {
         if let Some(ref out) = self.output {
@@ -268,12 +300,23 @@ pub struct BatchArgs {
     pub output: PathBuf,
 
     /// Overwrite output files if they exist
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_overwrite")]
     pub overwrite: bool,
+
+    /// Never overwrite outputs (overrides a config file that enables it)
+    #[arg(long, overrides_with = "overwrite")]
+    pub no_overwrite: bool,
 
     /// Pipeline options
     #[command(flatten)]
     pub pipeline: PipelineFlags,
+}
+
+impl BatchArgs {
+    /// Tri-state from the --overwrite / --no-overwrite pair.
+    pub fn overwrite_opt(&self) -> Option<bool> {
+        overwrite_tristate(self.overwrite, self.no_overwrite)
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -301,8 +344,12 @@ pub struct SheetArgs {
     pub margin: u32,
 
     /// Overwrite output file if it exists
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_overwrite")]
     pub overwrite: bool,
+
+    /// Never overwrite outputs (overrides a config file that enables it)
+    #[arg(long, overrides_with = "overwrite")]
+    pub no_overwrite: bool,
 
     // --- Auto-split options ---
     /// Fraction of background pixels to classify a row/column as a separator (0.0-1.0, default: 0.90)
@@ -331,6 +378,11 @@ pub struct SheetArgs {
 }
 
 impl SheetArgs {
+    /// Tri-state from the --overwrite / --no-overwrite pair.
+    pub fn overwrite_opt(&self) -> Option<bool> {
+        overwrite_tristate(self.overwrite, self.no_overwrite)
+    }
+
     /// Compute the output path. Defaults to `<input>_normalized.png`.
     pub fn output_path(&self) -> PathBuf {
         if let Some(ref out) = self.output {
@@ -393,6 +445,42 @@ pub struct PaletteExtractArgs {
     /// Save palette as .hex file
     #[arg(long, short)]
     pub output: Option<PathBuf>,
+}
+
+fn overwrite_tristate(yes: bool, no: bool) -> Option<bool> {
+    if yes {
+        Some(true)
+    } else if no {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Validate a built-in palette name at parse time.
+fn parse_palette_name(s: &str) -> std::result::Result<String, String> {
+    let slug = s.to_lowercase();
+    if crate::color::palettes::ALL_PALETTES
+        .iter()
+        .any(|p| p.slug == slug)
+    {
+        Ok(slug)
+    } else {
+        let available: Vec<&str> = crate::color::palettes::ALL_PALETTES
+            .iter()
+            .map(|p| p.slug)
+            .collect();
+        Err(format!(
+            "unknown palette '{}'. Available: {}",
+            s,
+            available.join(", ")
+        ))
+    }
+}
+
+/// Validate a hex color at parse time.
+fn parse_hex_color_arg(s: &str) -> std::result::Result<[u8; 3], String> {
+    crate::config::parse_hex_color(s)
 }
 
 fn parse_phase(s: &str) -> std::result::Result<(u32, u32), String> {

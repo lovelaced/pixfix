@@ -6,7 +6,7 @@ use tracing::info;
 use crate::pipeline::PipelineState;
 
 /// Downscale strategy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum DownscaleMode {
     /// Snap: clean up each block IN-PLACE without reducing resolution.
     /// For each NxN block, finds 1-2 representative colors and snaps every

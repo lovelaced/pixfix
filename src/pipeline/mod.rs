@@ -96,9 +96,13 @@ impl PipelineState {
 pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<PipelineState> {
     let mut state = PipelineState::new(image);
 
-    // Stage 1: Grid detection
+    // Stage 1: Grid detection. Overrides apply even when detection is
+    // skipped — --no-grid-detect --grid-size N must still snap to the grid.
     if !config.grid.skip {
         grid_detect::detect_grid(&mut state, &config.grid)?;
+    } else if let Some(size) = config.grid.override_size {
+        state.grid_size = Some(size);
+        state.grid_phase = Some(config.grid.override_phase.unwrap_or((0, 0)));
     }
 
     // Stage 2: Anti-aliasing removal (before downscale for best results)

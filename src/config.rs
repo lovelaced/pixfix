@@ -67,22 +67,44 @@ pub struct SheetConfig {
 /// Default config file name.
 pub const CONFIG_FILE_NAME: &str = ".normalize-pixelart.toml";
 
-/// Try to load a config file. Returns Default if not found.
-pub fn load_config(path: Option<&Path>) -> Result<ConfigFile> {
-    let path = if let Some(p) = path {
-        p.to_path_buf()
+/// Where the loaded config came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigSource {
+    /// Explicitly passed via --config.
+    Explicit(std::path::PathBuf),
+    /// Auto-discovered in the current directory.
+    Discovered(std::path::PathBuf),
+    /// No config file in play.
+    None,
+}
+
+/// Load a config file.
+///
+/// An explicitly passed path that does not exist is an error; cwd
+/// auto-discovery is silent when absent. `no_config` skips discovery entirely.
+pub fn load_config(
+    explicit: Option<&Path>,
+    no_config: bool,
+) -> Result<(ConfigFile, ConfigSource)> {
+    if no_config {
+        return Ok((ConfigFile::default(), ConfigSource::None));
+    }
+
+    let (path, source) = if let Some(p) = explicit {
+        if !p.exists() {
+            return Err(NormalizeError::Config(format!(
+                "config file not found: {}",
+                p.display()
+            )));
+        }
+        (p.to_path_buf(), ConfigSource::Explicit(p.to_path_buf()))
     } else {
-        // Look in current directory
         let cwd_config = Path::new(CONFIG_FILE_NAME).to_path_buf();
         if !cwd_config.exists() {
-            return Ok(ConfigFile::default());
+            return Ok((ConfigFile::default(), ConfigSource::None));
         }
-        cwd_config
+        (cwd_config.clone(), ConfigSource::Discovered(cwd_config))
     };
-
-    if !path.exists() {
-        return Ok(ConfigFile::default());
-    }
 
     let content = std::fs::read_to_string(&path).map_err(|e| {
         NormalizeError::Config(format!("failed to read config file {}: {}", path.display(), e))
@@ -92,7 +114,7 @@ pub fn load_config(path: Option<&Path>) -> Result<ConfigFile> {
         NormalizeError::Config(format!("failed to parse config file {}: {}", path.display(), e))
     })?;
 
-    Ok(config)
+    Ok((config, source))
 }
 
 /// Parse a hex color string like "#FF0000" or "FF0000" into [r, g, b].
@@ -160,8 +182,16 @@ border_threshold = 0.5
     }
 
     #[test]
-    fn test_load_missing_file() {
-        let config = load_config(Some(Path::new("/nonexistent/config.toml"))).unwrap();
+    fn test_load_missing_explicit_file_errors() {
+        // An explicitly passed --config path that doesn't exist must error,
+        // not silently fall back to defaults.
+        assert!(load_config(Some(Path::new("/nonexistent/config.toml")), false).is_err());
+    }
+
+    #[test]
+    fn test_no_config_skips_discovery() {
+        let (config, source) = load_config(None, true).unwrap();
         assert!(config.grid.size.is_none());
+        assert_eq!(source, ConfigSource::None);
     }
 }
