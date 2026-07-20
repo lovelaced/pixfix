@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::color::oklab::{oklab_distance, rgba_to_oklab};
 use crate::pipeline::{
-    detect_border_color, grid_detect, run_pipeline, PipelineConfig, PipelineState,
+    detect_border_color, grid_detect, run_pipeline, Grid, PipelineConfig, PipelineState,
 };
 
 /// A tile extracted from a sprite sheet.
@@ -18,6 +18,10 @@ pub struct Tile {
     pub col: u32,
     /// Row index in the grid.
     pub row: u32,
+    /// Sheet coordinates of this tile's top-left pixel — needed to rebase
+    /// the sheet-level grid phase into tile-local coordinates.
+    pub origin_x: i32,
+    pub origin_y: i32,
     /// The tile image.
     pub image: RgbaImage,
 }
@@ -47,6 +51,8 @@ pub fn split_sheet(
             tiles.push(Tile {
                 col,
                 row,
+                origin_x: x as i32,
+                origin_y: y as i32,
                 image: tile_img,
             });
             x += tile_w + spacing;
@@ -121,31 +127,47 @@ pub fn assemble_sheet(
     output
 }
 
-/// Build a tile-safe pipeline config from the caller's config.
+/// Build a tile-safe pipeline config plus the sheet-level grid.
 ///
-/// - Detects grid once on the full sheet image for consistency across all tiles.
-/// - Clears output dimensions (those apply to the sheet, not individual tiles).
-fn make_tile_config(image: &RgbaImage, config: &PipelineConfig) -> PipelineConfig {
+/// - Detects the grid once on the full sheet for consistency across tiles;
+///   each tile then gets the grid REBASED to its own origin, so margins and
+///   spacing that aren't a multiple of the pitch no longer shift every
+///   tile's phase.
+/// - Clears output dimensions (those apply to the sheet, not tiles).
+fn make_tile_config(image: &RgbaImage, config: &PipelineConfig) -> (PipelineConfig, Option<Grid>) {
     let mut tc = config.clone();
 
-    // Detect grid once on the full sheet so every tile uses the same grid.
-    // NOTE: the sheet-level phase is carried verbatim for now; per-tile
-    // rebasing (correct for margins/spacing not a multiple of the pitch)
-    // lands with Tile origins.
-    if !tc.grid.skip && tc.grid.override_size.is_none() && tc.grid.override_grid.is_none() {
+    let sheet_grid = if tc.grid.override_grid.is_some() {
+        tc.grid.override_grid
+    } else if !tc.grid.skip || tc.grid.override_size.is_some() {
         let mut temp = PipelineState::new(image.clone());
-        if grid_detect::detect_grid(&mut temp, &tc.grid).is_ok() {
-            if let Some(grid) = temp.grid {
-                tc.grid.override_grid = Some(grid);
-            }
+        match grid_detect::detect_grid(&mut temp, &tc.grid) {
+            Ok(()) => temp.grid,
+            Err(_) => None,
         }
-    }
+    } else {
+        None
+    };
+
+    // Tiles must not re-detect; they get an explicit per-tile override (or
+    // no grid processing at all when sheet detection declined).
+    tc.grid.skip = true;
+    tc.grid.override_size = None;
+    tc.grid.override_phase = None;
+    tc.grid.override_grid = None;
 
     // Output dimensions are sheet-level; individual tiles should stay at their
     // post-pipeline resolution so reassembly works correctly.
     tc.output_width = None;
     tc.output_height = None;
 
+    (tc, sheet_grid)
+}
+
+/// Per-tile pipeline config: the sheet grid rebased into tile coordinates.
+fn config_for_tile(base: &PipelineConfig, sheet_grid: Option<Grid>, tile: &Tile) -> PipelineConfig {
+    let mut tc = base.clone();
+    tc.grid.override_grid = sheet_grid.map(|g| g.rebase(tile.origin_x, tile.origin_y));
     tc
 }
 
@@ -177,24 +199,27 @@ pub fn process_sheet(
         )));
     }
 
-    let tile_config = make_tile_config(image, config);
+    let (tile_config, sheet_grid) = make_tile_config(image, config);
 
     eprintln!(
         "Processing {} tiles ({}x{} each, grid={:?})...",
         tiles.len(),
         tile_w,
         tile_h,
-        tile_config.grid.override_size,
+        sheet_grid,
     );
 
     // Process each tile through the pipeline in parallel
     let processed: Result<Vec<Tile>> = tiles
         .into_par_iter()
         .map(|tile| {
-            let state = run_pipeline(tile.image, &tile_config)?;
+            let tc = config_for_tile(&tile_config, sheet_grid, &tile);
+            let state = run_pipeline(tile.image, &tc)?;
             Ok(Tile {
                 col: tile.col,
                 row: tile.row,
+                origin_x: tile.origin_x,
+                origin_y: tile.origin_y,
                 image: state.image,
             })
         })
@@ -202,10 +227,10 @@ pub fn process_sheet(
 
     let processed = processed?;
 
-    // Use actual processed tile dimensions for reassembly (may differ from
-    // input tile_w/tile_h if the pipeline downscaled).
-    let actual_tw = processed.first().map(|t| t.image.width()).unwrap_or(tile_w);
-    let actual_th = processed.first().map(|t| t.image.height()).unwrap_or(tile_h);
+    // Use the max processed tile dimensions for reassembly (rebased phases
+    // can shift block counts by one between tiles).
+    let actual_tw = processed.iter().map(|t| t.image.width()).max().unwrap_or(tile_w);
+    let actual_th = processed.iter().map(|t| t.image.height()).max().unwrap_or(tile_h);
 
     let sheet = assemble_sheet(&processed, actual_tw, actual_th, spacing, margin);
     Ok((sheet, processed, actual_tw, actual_th))
@@ -597,6 +622,8 @@ fn extract_cells(
             Tile {
                 col: c.col,
                 row: c.row,
+                origin_x: c.bbox.x as i32 - ox as i32,
+                origin_y: c.bbox.y as i32 - oy as i32,
                 image: tile_img,
             }
         })
@@ -685,14 +712,17 @@ pub fn process_sheet_auto(
     );
 
     let (processed, out_tw, out_th) = if let Some(config) = pipeline_config {
-        let tile_config = make_tile_config(image, config);
+        let (tile_config, sheet_grid) = make_tile_config(image, config);
         let result: Result<Vec<Tile>> = tiles
             .into_par_iter()
             .map(|tile| {
-                let state = run_pipeline(tile.image, &tile_config)?;
+                let tc = config_for_tile(&tile_config, sheet_grid, &tile);
+                let state = run_pipeline(tile.image, &tc)?;
                 Ok(Tile {
                     col: tile.col,
                     row: tile.row,
+                    origin_x: tile.origin_x,
+                    origin_y: tile.origin_y,
                     image: state.image,
                 })
             })

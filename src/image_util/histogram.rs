@@ -56,7 +56,7 @@ impl ColorHistogram {
             .iter()
             .map(|(color, count)| (Rgba(*color), *count))
             .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        entries.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
         entries.truncate(n);
         entries
     }
@@ -66,7 +66,7 @@ impl ColorHistogram {
     /// use this (HashMap iteration order would make results run-dependent).
     pub fn sorted_entries(&self) -> Vec<([u8; 4], u32)> {
         let mut entries: Vec<_> = self.counts.iter().map(|(&c, &n)| (c, n)).collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        entries.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
         entries
     }
 
@@ -80,7 +80,7 @@ impl ColorHistogram {
             }
         }
         let mut entries: Vec<_> = merged.into_iter().collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        entries.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
         entries
     }
 
