@@ -225,21 +225,28 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
         quantize::quantize_colors(&mut state, &config.quantize)?;
     }
 
-    // Stage 6: Resize to final output size
-    // Snap mode already outputs at original resolution, so only resize if
-    // the user explicitly requested different dimensions.
-    let out_w = if used_snap_mode {
-        config.output_width.unwrap_or(state.image.width())
-    } else {
-        config.output_width.unwrap_or(state.original_width)
-    };
-    let out_h = if used_snap_mode {
-        config.output_height.unwrap_or(state.image.height())
-    } else {
-        config.output_height.unwrap_or(state.original_height)
-    };
-    let (cur_w, cur_h) = (state.image.width(), state.image.height());
+    // Stage 8: Output sizing.
+    //
+    // Snap mode is already at original resolution. Reduced-resolution modes
+    // hold the logical image here; the default is a crisp integer re-upscale
+    // by the rounded pitch (a 48-cell sprite detected at 10.667px comes out
+    // 528px, not Nearest-stretched back to 512 with uneven logical pixels —
+    // recreating that misalignment is exactly what this tool exists to
+    // remove). `logical_output` keeps the logical resolution instead.
+    if !used_snap_mode && !config.downscale.logical_output {
+        if let Some(grid) = state.grid {
+            let (fx, fy) = grid.upscale_factors();
+            if fx > 1 || fy > 1 {
+                info!(fx, fy, "Integer re-upscale of logical image");
+                state.image = integer_upscale(&state.image, fx, fy);
+            }
+        }
+    }
 
+    // Explicitly requested dimensions always win, as a final Nearest resize.
+    let out_w = config.output_width.unwrap_or(state.image.width());
+    let out_h = config.output_height.unwrap_or(state.image.height());
+    let (cur_w, cur_h) = (state.image.width(), state.image.height());
     if cur_w != out_w || cur_h != out_h {
         info!(
             from_w = cur_w,
@@ -257,4 +264,101 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
     }
 
     Ok(state)
+}
+
+/// Exact pixel-repeat upscale by integer factors per axis.
+fn integer_upscale(image: &RgbaImage, fx: u32, fy: u32) -> RgbaImage {
+    let (w, h) = (image.width(), image.height());
+    let mut out = RgbaImage::new(w * fx, h * fy);
+    for y in 0..h {
+        for x in 0..w {
+            let p = *image.get_pixel(x, y);
+            for dy in 0..fy {
+                for dx in 0..fx {
+                    out.put_pixel(x * fx + dx, y * fy + dy, p);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    fn quadrant_image(pitch: u32) -> RgbaImage {
+        let size = pitch * 2;
+        let mut img = RgbaImage::new(size, size);
+        for y in 0..size {
+            for x in 0..size {
+                let c = match (x < pitch, y < pitch) {
+                    (true, true) => Rgba([255, 0, 0, 255]),
+                    (false, true) => Rgba([0, 255, 0, 255]),
+                    (true, false) => Rgba([0, 0, 255, 255]),
+                    (false, false) => Rgba([255, 255, 0, 255]),
+                };
+                img.put_pixel(x, y, c);
+            }
+        }
+        img
+    }
+
+    fn base_config(mode: DownscaleMode) -> PipelineConfig {
+        PipelineConfig {
+            grid: GridDetectConfig {
+                override_size: Some(6.0),
+                override_phase: Some((0, 0)),
+                ..Default::default()
+            },
+            downscale: DownscaleConfig {
+                mode,
+                ..Default::default()
+            },
+            quantize: QuantizeConfig {
+                skip: true,
+                ..Default::default()
+            },
+            aa: AaRemovalConfig {
+                skip: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_reduced_mode_defaults_to_integer_reupscale() {
+        let state = run_pipeline(quadrant_image(6), &base_config(DownscaleMode::MajorityVote))
+            .unwrap();
+        // 2x2 logical at pitch 6 -> 12x12 exact re-upscale, uniform blocks.
+        assert_eq!((state.image.width(), state.image.height()), (12, 12));
+        assert_eq!(*state.image.get_pixel(0, 0), Rgba([255, 0, 0, 255]));
+        assert_eq!(*state.image.get_pixel(5, 5), Rgba([255, 0, 0, 255]));
+        assert_eq!(*state.image.get_pixel(6, 0), Rgba([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn test_logical_output_keeps_logical_size() {
+        let mut config = base_config(DownscaleMode::MajorityVote);
+        config.downscale.logical_output = true;
+        let state = run_pipeline(quadrant_image(6), &config).unwrap();
+        assert_eq!((state.image.width(), state.image.height()), (2, 2));
+    }
+
+    #[test]
+    fn test_snap_keeps_original_dims() {
+        let state = run_pipeline(quadrant_image(6), &base_config(DownscaleMode::Snap)).unwrap();
+        assert_eq!((state.image.width(), state.image.height()), (12, 12));
+    }
+
+    #[test]
+    fn test_explicit_dims_win() {
+        let mut config = base_config(DownscaleMode::MajorityVote);
+        config.output_width = Some(24);
+        config.output_height = Some(24);
+        let state = run_pipeline(quadrant_image(6), &config).unwrap();
+        assert_eq!((state.image.width(), state.image.height()), (24, 24));
+    }
 }
