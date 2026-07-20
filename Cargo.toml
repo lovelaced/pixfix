@@ -17,6 +17,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Normalize AI-generated pixel art into clean, grid-aligned game assets"
 license = "MIT"
+repository = "https://github.com/lovelaced/pixfix"
+homepage = "https://lovelaced.github.io/pixfix/"
+readme = "README.md"
+keywords = ["pixel-art", "sprites", "gamedev", "image", "ai"]
+categories = ["multimedia::images", "command-line-utilities", "graphics"]
+exclude = ["screenshots/", "docs/", "tests/corpus/", ".github/"]
 
 [features]
 default = ["lospec"]
