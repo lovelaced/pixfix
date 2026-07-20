@@ -168,9 +168,7 @@ fn build_config(pc: &ProcessConfig, original_width: u32, original_height: u32) -
     if let (Some(px), Some(py)) = (pc.grid_phase_x, pc.grid_phase_y) {
         config.grid.override_phase = Some((px, py));
     }
-    if let Some(mc) = pc.max_grid_candidate {
-        config.grid.max_candidate = mc;
-    }
+    config.grid.max_candidate = pc.max_grid_candidate;
 
     config.downscale_mode = parse_downscale_mode(&pc.downscale_mode);
 

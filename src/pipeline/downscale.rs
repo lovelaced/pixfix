@@ -548,7 +548,7 @@ mod tests {
             for x in 0..32 {
                 // Alternate colors per fractional block
                 let block = ((x as f32) / (32.0 / 3.0)) as u32;
-                img.put_pixel(x, y, if block % 2 == 0 { red } else { blue });
+                img.put_pixel(x, y, if block.is_multiple_of(2) { red } else { blue });
             }
         }
 

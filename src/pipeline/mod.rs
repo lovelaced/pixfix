@@ -28,8 +28,12 @@ pub struct GridDetectConfig {
     /// Full programmatic grid override (used per-tile by sprite sheets);
     /// takes priority over `override_size`/`override_phase`.
     pub override_grid: Option<Grid>,
-    /// Maximum candidate grid size to test (default: 32).
-    pub max_candidate: u32,
+    /// Maximum candidate pitch to test. `None` scales with the image:
+    /// min(W,H)/4 clamped to [16, 96].
+    pub max_candidate: Option<u32>,
+    /// Confidence floor below which detection declines to snap (the best
+    /// guess is still reported in diagnostics).
+    pub min_confidence: f32,
     /// Whether to skip grid detection entirely.
     pub skip: bool,
 }
@@ -40,7 +44,8 @@ impl Default for GridDetectConfig {
             override_size: None,
             override_phase: None,
             override_grid: None,
-            max_candidate: 32,
+            max_candidate: None,
+            min_confidence: 0.35,
             skip: false,
         }
     }

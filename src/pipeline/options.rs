@@ -150,7 +150,8 @@ impl PipelineOptions {
                 override_size: self.grid_size,
                 override_phase: self.grid_phase,
                 override_grid: None,
-                max_candidate: self.max_grid_candidate.unwrap_or(32),
+                max_candidate: self.max_grid_candidate,
+                min_confidence: 0.35,
                 skip: skip_detect,
             },
             aa: AaRemovalConfig {
@@ -257,20 +258,20 @@ mod tests {
         };
         let file = file_options("[grid]\nmax_candidate = 64\n");
         let config = resolve_pipeline_config(cli, file).unwrap();
-        assert_eq!(config.grid.max_candidate, 16);
+        assert_eq!(config.grid.max_candidate, Some(16));
     }
 
     #[test]
     fn file_beats_default() {
         let file = file_options("[grid]\nmax_candidate = 64\n");
         let config = resolve_pipeline_config(PipelineOptions::default(), file).unwrap();
-        assert_eq!(config.grid.max_candidate, 64);
+        assert_eq!(config.grid.max_candidate, Some(64));
     }
 
     #[test]
     fn defaults_applied_when_unset() {
         let config = PipelineOptions::default().into_config().unwrap();
-        assert_eq!(config.grid.max_candidate, 32);
+        assert_eq!(config.grid.max_candidate, None);
         assert!(config.aa.skip);
         assert!(!config.background.enabled);
         assert!(config.background.flood_fill);
