@@ -36,6 +36,10 @@ impl Reporter {
         matches!(self.mode, Mode::Json)
     }
 
+    pub fn is_quiet(&self) -> bool {
+        matches!(self.mode, Mode::Human { quiet: true })
+    }
+
     /// Human-facing status line (stderr). Suppressed by --quiet and --json.
     pub fn info(&self, msg: impl std::fmt::Display) {
         if let Mode::Human { quiet: false } = self.mode {

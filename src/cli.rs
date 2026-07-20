@@ -358,6 +358,19 @@ pub struct BatchArgs {
     #[arg(long, overrides_with = "overwrite")]
     pub no_overwrite: bool,
 
+    /// Suffix appended to output stems (pass '' for none) [default: _normalized]
+    #[arg(long)]
+    pub suffix: Option<String>,
+
+    /// Recreate the inputs' relative directory structure under the output
+    /// directory (avoids name collisions with recursive globs)
+    #[arg(long)]
+    pub preserve_dirs: bool,
+
+    /// Output encoding (also sets the output extension)
+    #[arg(long, value_enum, default_value_t)]
+    pub output_format: crate::image_util::io::OutputFormat,
+
     /// Pipeline options
     #[command(flatten)]
     pub pipeline: PipelineFlags,

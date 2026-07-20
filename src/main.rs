@@ -334,58 +334,138 @@ fn run_batch_command(
     config_file: &ConfigFile,
     reporter: &Reporter,
 ) -> Result<ExitCode> {
+    use normalize_pixelart::batch::{BatchEvent, BatchOptions};
+    use normalize_pixelart::report::ProgressEvent;
+
     let (config, _, _) = build_config(&args.pipeline, config_file)?;
 
     // Resolve input files via glob
     let inputs = normalize_pixelart::batch::resolve_inputs(&args.input)?;
-    if inputs.is_empty() {
+    let total = inputs.files.len();
+    if total == 0 {
         return Err(NormalizeError::InvalidInput(format!(
             "no input files matched pattern: {}",
             args.input
         )));
     }
 
-    reporter.info(format_args!("Found {} input files", inputs.len()));
+    reporter.info(format_args!("Found {} input files", total));
 
     std::fs::create_dir_all(&args.output).map_err(|source| NormalizeError::Io {
         path: args.output.clone(),
         source,
     })?;
 
-    let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
+    let opts = BatchOptions {
+        overwrite: resolved_overwrite(args.overwrite_opt(), config_file),
+        suffix: args.suffix.clone().unwrap_or_else(|| "_normalized".to_string()),
+        preserve_dirs: args.preserve_dirs,
+        format: args.output_format,
+    };
+
+    // Progress: indicatif bar for humans (hidden when quiet/json), NDJSON
+    // events for agents.
+    let bar = if reporter.is_json() || reporter.is_quiet() {
+        indicatif::ProgressBar::hidden()
+    } else {
+        let bar = indicatif::ProgressBar::new(total as u64);
+        if let Ok(style) = indicatif::ProgressStyle::default_bar()
+            .template("[{elapsed_precise}] {bar:40.cyan/blue} {pos}/{len} {msg}")
+        {
+            bar.set_style(style.progress_chars("##-"));
+        }
+        bar
+    };
+
+    let progress = |event: BatchEvent| {
+        match &event {
+            BatchEvent::Started { .. } => {
+                reporter.progress(&ProgressEvent::BatchStarted { total });
+            }
+            BatchEvent::FileDone { index, input, output } => {
+                bar.inc(1);
+                bar.set_message(
+                    input
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                );
+                reporter.progress(&ProgressEvent::FileDone {
+                    index: *index,
+                    total,
+                    input: input.display().to_string(),
+                    output: Some(output.display().to_string()),
+                    status: FileStatus::Ok,
+                    error: None,
+                });
+            }
+            BatchEvent::FileSkipped { index, input, reason } => {
+                bar.inc(1);
+                reporter.progress(&ProgressEvent::FileDone {
+                    index: *index,
+                    total,
+                    input: input.display().to_string(),
+                    output: None,
+                    status: FileStatus::Skipped,
+                    error: Some(reason.clone()),
+                });
+            }
+            BatchEvent::FileFailed { index, input, error } => {
+                bar.inc(1);
+                reporter.progress(&ProgressEvent::FileDone {
+                    index: *index,
+                    total,
+                    input: input.display().to_string(),
+                    output: None,
+                    status: FileStatus::Failed,
+                    error: Some(error.clone()),
+                });
+            }
+            BatchEvent::Finished { .. } => bar.finish_and_clear(),
+        }
+    };
+
     let result =
-        normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, overwrite)?;
+        normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, &opts, progress)?;
 
     reporter.info(format_args!(
-        "Batch complete: {} succeeded, {} failed",
-        result.succeeded,
-        result.failed.len()
+        "Batch complete: {} succeeded, {} failed, {} skipped",
+        result.succeeded(),
+        result.failed(),
+        result.skipped()
     ));
-    for (path, err) in &result.failed {
-        reporter.info(format_args!("  FAILED {}: {}", path.display(), err));
+    for outcome in &result.files {
+        if outcome.status == FileStatus::Failed {
+            reporter.info(format_args!(
+                "  FAILED {}: {}",
+                outcome.input.display(),
+                outcome.error.as_deref().unwrap_or("unknown error")
+            ));
+        }
     }
 
     let report = BatchReport {
         summary: BatchSummaryReport {
-            total: inputs.len(),
-            succeeded: result.succeeded as usize,
-            failed: result.failed.len(),
-            skipped: 0,
+            total,
+            succeeded: result.succeeded(),
+            failed: result.failed(),
+            skipped: result.skipped(),
         },
         files: result
-            .failed
+            .files
             .iter()
-            .map(|(path, err)| BatchFileReport {
-                input: path.display().to_string(),
-                output: None,
-                status: FileStatus::Failed,
-                error: Some(err.clone()),
+            .map(|o| BatchFileReport {
+                input: o.input.display().to_string(),
+                output: o.output.as_ref().map(|p| p.display().to_string()),
+                status: o.status,
+                error: o.error.clone(),
             })
             .collect(),
     };
     reporter.emit(&report);
 
-    if !result.failed.is_empty() {
+    if result.failed() > 0 {
         return Ok(ExitCode::from(exit::PARTIAL_FAILURE));
     }
     Ok(ExitCode::SUCCESS)
