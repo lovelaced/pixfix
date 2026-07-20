@@ -4,6 +4,7 @@ pub mod color;
 pub mod config;
 pub mod error;
 pub mod image_util;
+pub mod paths;
 pub mod pipeline;
 pub mod report;
 pub mod spritesheet;

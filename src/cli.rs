@@ -301,6 +301,10 @@ pub struct ProcessArgs {
     #[arg(long)]
     pub target_height: Option<u32>,
 
+    /// Output encoding (also sets the derived output extension)
+    #[arg(long, value_enum, default_value_t)]
+    pub output_format: crate::image_util::io::OutputFormat,
+
     /// Overwrite output file if it exists
     #[arg(long, overrides_with = "no_overwrite")]
     pub overwrite: bool,
@@ -319,24 +323,21 @@ impl ProcessArgs {
     pub fn overwrite_opt(&self) -> Option<bool> {
         overwrite_tristate(self.overwrite, self.no_overwrite)
     }
-    /// Compute the output path. Defaults to `<input>_normalized.png`.
+
+    /// Compute the output path. Defaults to `<input>_normalized.<format>` —
+    /// the OUTPUT format's extension, never the input's.
     pub fn output_path(&self) -> PathBuf {
         if let Some(ref out) = self.output {
             out.clone()
         } else {
-            let stem = self
-                .input
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = self
-                .input
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = if ext.is_empty() { "png" } else { &ext };
-            self.input
-                .with_file_name(format!("{}_normalized.{}", stem, ext))
+            crate::paths::derive_output_path(
+                &self.input,
+                None,
+                &crate::paths::OutputNaming {
+                    suffix: "_normalized",
+                    extension: self.output_format.extension(),
+                },
+            )
         }
     }
 }
@@ -433,24 +434,13 @@ impl SheetArgs {
         overwrite_tristate(self.overwrite, self.no_overwrite)
     }
 
-    /// Compute the output path. Defaults to `<input>_normalized.png`.
+    /// Compute the output path. Defaults to `<input>_normalized.png` —
+    /// always .png, never the input's extension.
     pub fn output_path(&self) -> PathBuf {
         if let Some(ref out) = self.output {
             out.clone()
         } else {
-            let stem = self
-                .input
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = self
-                .input
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = if ext.is_empty() { "png" } else { &ext };
-            self.input
-                .with_file_name(format!("{}_normalized.{}", stem, ext))
+            crate::paths::derive_output_path(&self.input, None, &Default::default())
         }
     }
 }
@@ -481,6 +471,10 @@ pub struct PaletteFetchArgs {
     /// Save palette as .hex file
     #[arg(long, short)]
     pub output: Option<PathBuf>,
+
+    /// Overwrite the output file if it exists
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Parser, Debug)]
@@ -495,6 +489,10 @@ pub struct PaletteExtractArgs {
     /// Save palette as .hex file
     #[arg(long, short)]
     pub output: Option<PathBuf>,
+
+    /// Overwrite the output file if it exists
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 fn overwrite_tristate(yes: bool, no: bool) -> Option<bool> {

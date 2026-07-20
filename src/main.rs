@@ -8,7 +8,10 @@ use normalize_pixelart::cli::{Cli, Commands, PaletteAction, PipelineFlags, Proce
 use normalize_pixelart::color::palettes;
 use normalize_pixelart::config::{load_config, ConfigFile, ConfigSource};
 use normalize_pixelart::error::{exit, exit_code, NormalizeError, Result};
-use normalize_pixelart::image_util::io::{load_image, save_image};
+use normalize_pixelart::image_util::io::{
+    load_image, load_image_stdin, save_image_atomic, write_image_stdout, OutputFormat,
+};
+use normalize_pixelart::paths::check_writable;
 use normalize_pixelart::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
 use normalize_pixelart::report::{
     hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, FileStatus, GridReport,
@@ -147,11 +150,28 @@ fn resolved_overwrite(explicit: Option<bool>, config_file: &ConfigFile) -> bool 
 }
 
 fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter) -> Result<ExitCode> {
-    let output_path = args.output_path();
+    let stdin_input = args.input.as_os_str() == "-";
+    let stdout_output = args
+        .output
+        .as_ref()
+        .map(|o| o.as_os_str() == "-")
+        .unwrap_or(false);
+    if stdout_output && reporter.is_json() {
+        return Err(NormalizeError::InvalidInput(
+            "--json needs stdout for the report; it cannot be combined with '-' output"
+                .to_string(),
+        ));
+    }
+    if stdin_input && args.output.is_none() {
+        return Err(NormalizeError::InvalidInput(
+            "stdin input needs an explicit output path (or '-')".to_string(),
+        ));
+    }
 
+    let output_path = args.output_path();
     let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
-    if output_path.exists() && !overwrite {
-        return Err(NormalizeError::OutputExists(output_path));
+    if !stdout_output {
+        check_writable(&output_path, overwrite)?;
     }
 
     // Build the config before touching the image so flag/config errors
@@ -161,7 +181,11 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter)
     config.output_height = args.target_height;
 
     info!(path = %args.input.display(), "Loading image");
-    let image = load_image(&args.input)?;
+    let image = if stdin_input {
+        load_image_stdin()?
+    } else {
+        load_image(&args.input)?
+    };
     reporter.info(format_args!(
         "Loaded {}x{} image: {}",
         image.width(),
@@ -173,7 +197,11 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile, reporter: &Reporter)
     let state = run_pipeline(image, &config)?;
     let duration_ms = started.elapsed().as_millis() as u64;
 
-    save_image(&state.image, &output_path)?;
+    if stdout_output {
+        write_image_stdout(&state.image, args.output_format)?;
+    } else {
+        save_image_atomic(&state.image, &output_path, args.output_format)?;
+    }
 
     let report = ProcessReport::from_state(
         &state,
@@ -371,9 +399,7 @@ fn run_sheet_command(
     let output_path = args.output_path();
 
     let overwrite = resolved_overwrite(args.overwrite_opt(), config_file);
-    if output_path.exists() && !overwrite {
-        return Err(NormalizeError::OutputExists(output_path));
-    }
+    check_writable(&output_path, overwrite)?;
 
     // Config assembly first so flag/config errors surface before image I/O.
     let file_options = config_file.to_options()?;
@@ -451,10 +477,11 @@ fn run_sheet_command(
         tile_h
     ));
 
-    save_image(&sheet, &output_path)?;
+    save_image_atomic(&sheet, &output_path, OutputFormat::Png)?;
     reporter.info(format_args!("Saved: {}", output_path.display()));
 
-    // Optionally save individual sprite files
+    // Optionally save individual sprite files (same overwrite policy as
+    // every other output).
     let mut sprites_dir = None;
     if let Some(ref dir) = args.output_dir {
         std::fs::create_dir_all(dir).map_err(|source| NormalizeError::Io {
@@ -464,7 +491,8 @@ fn run_sheet_command(
         for tile in &tiles {
             let filename = format!("sprite_{:02}_{:02}.png", tile.row, tile.col);
             let path = dir.join(&filename);
-            save_image(&tile.image, &path)?;
+            check_writable(&path, overwrite)?;
+            save_image_atomic(&tile.image, &path, OutputFormat::Png)?;
         }
         reporter.info(format_args!(
             "Saved {} individual sprites to {}",
@@ -561,6 +589,7 @@ fn run_palette_fetch(
     }
 
     if let Some(ref output) = args.output {
+        check_writable(output, args.overwrite)?;
         let content = lospec::palette_to_hex_string(&pal);
         std::fs::write(output, content).map_err(|source| NormalizeError::Io {
             path: output.clone(),
@@ -637,6 +666,7 @@ fn run_palette_extract(
     }
 
     if let Some(ref output) = args.output {
+        check_writable(output, args.overwrite)?;
         let content = hex_lines.join("\n") + "\n";
         std::fs::write(output, content).map_err(|source| NormalizeError::Io {
             path: output.clone(),

@@ -57,6 +57,9 @@ glob = "0.3"
 # Path expansion (TUI file prompts only)
 shellexpand = { version = "3", optional = true }
 
+# Atomic output writes
+tempfile = "3"
+
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
