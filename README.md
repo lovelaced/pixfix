@@ -252,6 +252,18 @@ Output defaults to `<input>_normalized.png`.
 | `--grid-phase <X,Y>` | Override grid phase offset (requires `--grid-size`) |
 | `--no-grid-detect` | Skip grid detection (requires `--grid-size`) |
 | `--max-grid-candidate <N>` | Max pitch to test (default: scales with image size) |
+| `--coarsen <N>` | Multiply the final grid pitch by an integer (see below) |
+
+**`--coarsen`, exactly:** detection finds the *render quantum* — the grid the
+generator physically painted on (often ~2px at 1024). The intended *artistic*
+resolution is usually a multiple of that: a 1024px image at 2px pitch is a
+512x512 sprite, nothing like 16-bit-era art, while `--coarsen 2` snaps the
+same image at 4px for an honest 256x256. The multiplier applies to the
+auto-detected pitch or to `--grid-size` (so `--grid-size 2.714 --coarsen 2`
+snaps at 5.428); phase is preserved, so coarse blocks stay aligned with the
+fine grid; it does nothing when detection declines (there is no pitch to
+multiply); and reported grid values (`--json` included) show the multiplied
+pitch, while `grid_best_guess` diagnostics keep the raw detection.
 
 Detection handles fractional pitch — AI upscales often render, say, 48 cells
 across 512px (10.667px per cell), and the comb search finds that directly.

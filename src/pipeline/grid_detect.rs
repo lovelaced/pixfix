@@ -47,11 +47,31 @@ const INT_SNAP_PHASE: f64 = 0.25;
 /// detection path auto-detects a better phase when only the size is given.
 pub fn override_grid(config: &GridDetectConfig) -> Option<Grid> {
     if let Some(grid) = config.override_grid {
+        // Programmatic grids (e.g. per sprite-sheet tile) are exact and
+        // never coarsened — the sheet-level grid was already coarsened once.
         return Some(grid);
     }
-    config
-        .override_size
-        .map(|size| Grid::from_size_phase(size, config.override_phase.unwrap_or((0, 0))))
+    config.override_size.map(|size| {
+        coarsen(
+            Grid::from_size_phase(size, config.override_phase.unwrap_or((0, 0))),
+            config.coarsen,
+        )
+    })
+}
+
+/// Multiply a grid's pitch by an integer factor, preserving phase (coarse
+/// block boundaries remain a subset of the fine grid's).
+fn coarsen(grid: Grid, factor: u32) -> Grid {
+    if factor <= 1 {
+        return grid;
+    }
+    let f = factor as f32;
+    Grid::new(
+        grid.pitch_x * f,
+        grid.pitch_y * f,
+        grid.phase_x,
+        grid.phase_y,
+    )
 }
 
 /// Detect the pixel grid (pitch and phase) of the image.
@@ -68,7 +88,7 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
         return Ok(());
     }
     if let Some(size) = config.override_size {
-        let grid = if let Some(phase) = config.override_phase {
+        let base = if let Some(phase) = config.override_phase {
             info!(
                 grid_size = size,
                 phase_x = phase.0,
@@ -88,6 +108,7 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
             );
             Grid::new(size, size, phase_x as f32, phase_y as f32)
         };
+        let grid = coarsen(base, config.coarsen);
         grid.validate(width, height)?;
         state.grid = Some(grid);
         return Ok(());
@@ -159,7 +180,8 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
         }
     }
 
-    let grid = Grid::new(px as f32, py as f32, phx as f32, phy as f32);
+    let detected = Grid::new(px as f32, py as f32, phx as f32, phy as f32);
+    let grid = coarsen(detected, config.coarsen);
     if grid.validate(width, height).is_err() {
         warn!(
             ?grid,
@@ -176,7 +198,8 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
 
     debug!(px, py, phx, phy, quality, separation, "Grid candidate");
 
-    state.diagnostics.grid_best_guess = Some(grid);
+    // Diagnostics keep the RAW detection; state.grid gets the coarsened one.
+    state.diagnostics.grid_best_guess = Some(detected);
     state.diagnostics.grid_confidence = Some(confidence);
 
     if confidence < config.min_confidence {
@@ -783,6 +806,46 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(override_grid(&config), Some(Grid::from_integer(6, (1, 2))));
+    }
+
+    #[test]
+    fn test_coarsen_multiplies_detected_pitch_keeps_phase() {
+        let img = render_at_pitch(8, 4.0, 13.0, &palette());
+        let config = GridDetectConfig {
+            coarsen: 2,
+            ..Default::default()
+        };
+        let mut state = PipelineState::new(img);
+        detect_grid(&mut state, &config).unwrap();
+        let grid = state.grid.expect("should detect");
+        assert_eq!(grid.pitch_x, 8.0, "detected 4.0 coarsened by 2");
+        // Phase preserved: 13 mod 4 = 1 on the fine grid, and the coarse
+        // boundaries stay a subset of the fine ones.
+        assert_eq!(grid.display_phase().0, (13.0f32 - 8.0).rem_euclid(8.0));
+        // Diagnostics keep the raw detection.
+        assert_eq!(state.diagnostics.grid_best_guess.unwrap().pitch_x, 4.0);
+    }
+
+    #[test]
+    fn test_coarsen_applies_to_override_size_not_override_grid() {
+        let sized = GridDetectConfig {
+            override_size: Some(3.0),
+            override_phase: Some((0, 0)),
+            coarsen: 2,
+            ..Default::default()
+        };
+        assert_eq!(override_grid(&sized).unwrap().pitch_x, 6.0);
+
+        let programmatic = GridDetectConfig {
+            override_grid: Some(Grid::from_integer(3, (0, 0))),
+            coarsen: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            override_grid(&programmatic).unwrap().pitch_x,
+            3.0,
+            "programmatic grids are exact and never coarsened"
+        );
     }
 
     #[test]

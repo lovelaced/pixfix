@@ -106,6 +106,13 @@ pub struct PipelineFlags {
     #[arg(long)]
     pub max_grid_candidate: Option<u32>,
 
+    /// Multiply the final grid pitch (auto-detected or --grid-size) by an
+    /// integer. Detection finds the grid the generator rendered on; the
+    /// intended pixel-art resolution is often 2x or more coarser. Phase is
+    /// preserved so blocks stay aligned. No effect when detection declines.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub coarsen: Option<u32>,
+
     // --- Downscale ---
     /// Downscale mode [default: snap, which preserves dithering]
     #[arg(long, value_enum)]
@@ -241,6 +248,7 @@ impl PipelineFlags {
             grid_phase: self.grid_phase,
             max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
+            coarsen: self.coarsen,
             downscale_mode: self.downscale_mode,
             keep_alpha: self.keep_alpha.then_some(true),
             logical_output: self.logical_size.then_some(true),

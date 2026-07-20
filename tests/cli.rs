@@ -284,6 +284,30 @@ fn fractional_pitch_detected_end_to_end() {
 }
 
 #[test]
+fn coarsen_multiplies_detected_pitch() {
+    let dir = TempDir::new().unwrap();
+    let input = common::write_test_image(dir.path(), "in.png", 8, 4.0);
+    let assert = cmd()
+        .arg("analyze")
+        .arg(&input)
+        .args(["--coarsen", "2", "--json"])
+        .assert()
+        .success();
+    let doc: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(doc["grid"]["pitch_x"], 8.0, "detected 4 x coarsen 2");
+    assert_eq!(doc["logical_size"], serde_json::json!([4, 4]));
+}
+
+#[test]
+fn coarsen_zero_rejected() {
+    cmd()
+        .args(["process", "x.png", "y.png", "--coarsen", "0"])
+        .assert()
+        .failure()
+        .code(2);
+}
+
+#[test]
 fn chroma_key_removes_color_everywhere() {
     let dir = TempDir::new().unwrap();
     // Sprite with an interior magenta region that border flood-fill could

@@ -146,6 +146,7 @@ impl ProcessConfig {
             },
             max_grid_candidate: self.max_grid_candidate,
             no_grid_detect: self.no_grid_detect.then_some(true),
+            coarsen: None,
             downscale_mode: Some(downscale_mode),
             keep_alpha: None,
             logical_output: None,

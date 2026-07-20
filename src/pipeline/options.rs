@@ -52,6 +52,7 @@ pub struct PipelineOptions {
     pub grid_phase: Option<(u32, u32)>,
     pub max_grid_candidate: Option<u32>,
     pub no_grid_detect: Option<bool>,
+    pub coarsen: Option<u32>,
     // Downscale
     pub downscale_mode: Option<DownscaleMode>,
     pub keep_alpha: Option<bool>,
@@ -87,6 +88,7 @@ impl PipelineOptions {
             grid_phase: self.grid_phase.or(lower.grid_phase),
             max_grid_candidate: self.max_grid_candidate.or(lower.max_grid_candidate),
             no_grid_detect: self.no_grid_detect.or(lower.no_grid_detect),
+            coarsen: self.coarsen.or(lower.coarsen),
             downscale_mode: self.downscale_mode.or(lower.downscale_mode),
             keep_alpha: self.keep_alpha.or(lower.keep_alpha),
             logical_output: self.logical_output.or(lower.logical_output),
@@ -126,6 +128,14 @@ impl PipelineOptions {
             return Err(NormalizeError::Config(
                 "--grid-phase requires --grid-size".to_string(),
             ));
+        }
+
+        if let Some(c) = self.coarsen {
+            if c < 1 {
+                return Err(NormalizeError::Config(
+                    "--coarsen must be at least 1".to_string(),
+                ));
+            }
         }
 
         let skip_detect = self.no_grid_detect.unwrap_or(false);
@@ -168,6 +178,7 @@ impl PipelineOptions {
                 override_grid: None,
                 max_candidate: self.max_grid_candidate,
                 min_confidence: 0.35,
+                coarsen: self.coarsen.unwrap_or(1),
                 skip: skip_detect,
             },
             aa: AaRemovalConfig {
@@ -265,6 +276,7 @@ impl crate::config::ConfigFile {
             grid_phase,
             max_grid_candidate: self.grid.max_candidate,
             no_grid_detect: self.grid.skip,
+            coarsen: self.grid.coarsen,
             downscale_mode: None,
             keep_alpha: None,
             logical_output: None,

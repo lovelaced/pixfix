@@ -85,6 +85,16 @@ Grid:
   --grid-phase X,Y       force phase (requires --grid-size)
   --no-grid-detect       skip detection (requires --grid-size)
   --max-grid-candidate N max pitch searched (default scales with image)
+  --coarsen N            multiply the FINAL pitch (auto-detected or from
+                         --grid-size) by an integer >= 1. Exact semantics:
+                         detection finds the render quantum (the grid the
+                         generator painted on); the intended artistic
+                         resolution is often a multiple of it. Phase is
+                         preserved so coarse blocks align with the fine
+                         grid. No effect when detection declines (nothing
+                         to multiply). Reported grid values (incl. --json)
+                         show the multiplied pitch; grid_best_guess keeps
+                         the raw detection. Config key: [grid] coarsen.
 
 Downscale:
   --downscale-mode M     snap (default) | center-weighted | majority-vote
@@ -175,7 +185,8 @@ Batch NDJSON progress on stderr: {"event":"batch_started",...} then
 
 Precedence: CLI flags > config file > built-in defaults.
 
-[grid]      size (fractional ok), phase_x, phase_y, max_candidate, skip
+[grid]      size (fractional ok), phase_x, phase_y, max_candidate,
+            coarsen, skip
 [aa]        threshold, skip
 [quantize]  colors, palette, skip
 [background] enabled, color, border_threshold, color_tolerance,
@@ -192,6 +203,9 @@ Inspect, then process only if a grid was found:
 
 Force a known grid on a low-confidence image:
   pixfix process in.png out.png --grid-size 10.667
+
+Detected pitch is the render quantum; snap at 2x for era-honest resolution:
+  pixfix process in.png out.png --coarsen 2
 
 True-resolution asset with a fixed palette and transparent background:
   pixfix process in.png out.png --downscale-mode majority-vote \

@@ -61,6 +61,13 @@ pub struct GridDetectConfig {
     /// Confidence floor below which detection declines to snap (the best
     /// guess is still reported in diagnostics).
     pub min_confidence: f32,
+    /// Multiply the final pitch (detected or from `override_size`) by this
+    /// integer: the detector finds the RENDER quantum (the grid the
+    /// generator physically painted on), while the intended ARTISTIC
+    /// resolution often sits at a multiple of it. Phase is preserved, so
+    /// coarse blocks stay aligned with the fine grid. 1 = off. Programmatic
+    /// `override_grid` values are used exactly as given.
+    pub coarsen: u32,
     /// Whether to skip grid detection entirely.
     pub skip: bool,
 }
@@ -73,6 +80,7 @@ impl Default for GridDetectConfig {
             override_grid: None,
             max_candidate: None,
             min_confidence: 0.35,
+            coarsen: 1,
             skip: false,
         }
     }

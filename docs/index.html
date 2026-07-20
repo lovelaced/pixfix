@@ -141,6 +141,7 @@
   <h2 class="mt"><span class="h-mark">##</span> The flags that matter</h2>
   <table class="ref">
     <tr><td><code>--grid-size 10.667</code></td><td>Force a pitch, fractional welcome. <code>--grid-phase X,Y</code> for the offset.</td></tr>
+    <tr><td><code>--coarsen 2</code></td><td>Multiply the final pitch (detected or forced) by an integer: detection finds the <em>render quantum</em>, but the intended art resolution is often 2x coarser. Phase preserved; no effect when detection declines.</td></tr>
     <tr><td><code>--downscale-mode</code></td><td><code>snap</code> (default, keeps resolution) · <code>majority-vote</code> · <code>center-weighted</code> · <code>center-pixel</code></td></tr>
     <tr><td><code>--logical-size</code></td><td>Reduced modes: emit true logical resolution instead of the crisp integer re-upscale.</td></tr>
     <tr><td><code>--colors N</code> / <code>--palette</code> / <code>--lospec</code> / <code>--palette-file</code></td><td>Mutually exclusive palette sources.</td></tr>
