@@ -8,17 +8,17 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, State};
 
-use normalize_pixelart::batch::{run_batch, BatchEvent, BatchOptions, ResolvedInputs};
-use normalize_pixelart::color::lospec;
-use normalize_pixelart::color::palettes::{self, ALL_PALETTES};
-use normalize_pixelart::config::parse_hex_color;
-use normalize_pixelart::image_util::histogram::ColorHistogram;
-use normalize_pixelart::image_util::io;
-use normalize_pixelart::pipeline::{
+use pixfix::batch::{run_batch, BatchEvent, BatchOptions, ResolvedInputs};
+use pixfix::color::lospec;
+use pixfix::color::palettes::{self, ALL_PALETTES};
+use pixfix::config::parse_hex_color;
+use pixfix::image_util::histogram::ColorHistogram;
+use pixfix::image_util::io;
+use pixfix::pipeline::{
     resolve_pipeline_config, run_pipeline, DownscaleMode, PaletteSource, PipelineConfig,
     PipelineDiagnostics, PipelineOptions,
 };
-use normalize_pixelart::report::FileStatus;
+use pixfix::report::FileStatus;
 
 // ---------------------------------------------------------------------------
 // App state
@@ -622,8 +622,8 @@ fn auto_split_config(
     separator_threshold: Option<f32>,
     min_sprite_size: Option<u32>,
     pad: Option<u32>,
-) -> normalize_pixelart::spritesheet::AutoSplitConfig {
-    normalize_pixelart::spritesheet::AutoSplitConfig {
+) -> pixfix::spritesheet::AutoSplitConfig {
+    pixfix::spritesheet::AutoSplitConfig {
         // None: let the library detect transparency or the border color
         // instead of assuming a white background.
         bg_color: None,
@@ -650,7 +650,7 @@ async fn sheet_preview(
     let original = state.lock().original.clone().ok_or("No image loaded")?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        use normalize_pixelart::spritesheet;
+        use pixfix::spritesheet;
 
         match mode.as_str() {
             "fixed" => {
@@ -727,7 +727,7 @@ async fn sheet_process(
     let config = pc.to_config(original.width(), original.height())?;
 
     let (result, tiles, actual_tw, actual_th) = tauri::async_runtime::spawn_blocking(move || {
-        use normalize_pixelart::spritesheet;
+        use pixfix::spritesheet;
 
         match mode.as_str() {
             "fixed" => {

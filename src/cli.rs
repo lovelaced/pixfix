@@ -6,7 +6,7 @@ use crate::pipeline::options::{PaletteSource, PipelineOptions};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "normalize-pixelart",
+    name = "pixfix",
     about = "Normalize AI-generated pixel art into clean, grid-aligned game assets",
     version
 )]
@@ -19,7 +19,7 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
-    /// Path to config file (default: .normalize-pixelart.toml in cwd)
+    /// Path to config file (default: .pixfix.toml in cwd)
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 

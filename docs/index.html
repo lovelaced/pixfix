@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>normalize-pixelart — clean pixel art, one grid at a time</title>
+  <title>pixfix — clean pixel art, one grid at a time</title>
   <meta name="description" content="Normalize AI-generated pixel art into clean, grid-aligned game assets. Fractional grid detection, dither-preserving quantization, background removal, chroma keying.">
   <link rel="stylesheet" href="style.css">
   <noscript><style>.section, .stage, .example { opacity: 1; transform: none; } .cell.on { animation: none; opacity: 1; filter: none; transform: none; }</style></noscript>
@@ -12,14 +12,14 @@
 <body>
 
 <nav class="nav" id="nav">
-  <a class="nav-brand" href="#top">normalize-pixelart</a>
+  <a class="nav-brand" href="#top">pixfix</a>
   <div class="nav-links">
     <a href="#pipeline">pipeline</a>
     <a href="#quickstart">quick start</a>
     <a href="#reference">reference</a>
     <a href="#agents">agents</a>
     <a href="#app">desktop</a>
-    <a class="nav-gh" href="https://github.com/lovelaced/normalize-pixelart">github</a>
+    <a class="nav-gh" href="https://github.com/lovelaced/pixfix">github</a>
   </div>
 </nav>
 
@@ -28,7 +28,7 @@
     <div class="hero-grid" id="heroGrid"></div>
     <div class="hero-caption"><span class="dim">jittered ai output</span> → <span class="accent">grid-aligned asset</span></div>
   </div>
-  <h1>normalize-pixelart</h1>
+  <h1>pixfix</h1>
   <p class="tagline">
     AI image generators make beautiful pixel art that isn't actually pixel art —
     the "pixels" are misaligned, noisy, and rendered at fractional sizes like
@@ -36,8 +36,8 @@
     clean, game-ready asset.
   </p>
   <div class="hero-install">
-    <code class="install-line"><span class="prompt">$</span> cargo install normalize-pixelart</code>
-    <code class="install-line"><span class="prompt">$</span> normalize-pixelart process sprite.png</code>
+    <code class="install-line"><span class="prompt">$</span> cargo install pixfix</code>
+    <code class="install-line"><span class="prompt">$</span> pixfix process sprite.png</code>
   </div>
 </header>
 
@@ -104,26 +104,26 @@
   <h2><span class="h-mark">##</span> Quick start</h2>
   <div class="example">
     <p class="example-label">Clean up an AI sprite (grid auto-detected):</p>
-    <pre><code><span class="prompt">$</span> normalize-pixelart process sprite.png
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png
 <span class="out">Grid: 10.667x10.667 pixels, phase: (0, 0), confidence: 85%, logical: 48x48</span>
 <span class="out">Saved: sprite_normalized.png</span></code></pre>
   </div>
   <div class="example">
     <p class="example-label">Inspect before you commit to anything:</p>
-    <pre><code><span class="prompt">$</span> normalize-pixelart analyze sprite.png --json | jq .grid</code></pre>
+    <pre><code><span class="prompt">$</span> pixfix analyze sprite.png --json | jq .grid</code></pre>
   </div>
   <div class="example">
     <p class="example-label">Reduce to true resolution with a 16-color palette and transparent background:</p>
-    <pre><code><span class="prompt">$</span> normalize-pixelart process sprite.png out.png \
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png out.png \
     --downscale-mode majority-vote --logical-size --colors 16 --remove-bg</code></pre>
   </div>
   <div class="example">
     <p class="example-label">Key out a green screen (works on interior regions too):</p>
-    <pre><code><span class="prompt">$</span> normalize-pixelart process sprite.png out.png --chroma-key 00FF00</code></pre>
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png out.png --chroma-key 00FF00</code></pre>
   </div>
   <div class="example">
     <p class="example-label">A whole directory in parallel, PICO-8 palette:</p>
-    <pre><code><span class="prompt">$</span> normalize-pixelart batch ./sprites out/ --palette pico-8</code></pre>
+    <pre><code><span class="prompt">$</span> pixfix batch ./sprites out/ --palette pico-8</code></pre>
   </div>
 </section>
 
@@ -151,9 +151,9 @@
     <tr><td><code>--aa-threshold 0.5</code></td><td>Enable AA removal; higher is more aggressive. <code>--aa-passes</code> for wide ramps.</td></tr>
     <tr><td><code>--seed N</code></td><td>Determinism: same input + seed → identical bytes.</td></tr>
   </table>
-  <p class="fine">Full reference: <code>normalize-pixelart help process</code> or the
-  <a href="https://github.com/lovelaced/normalize-pixelart#cli-reference">README</a>.
-  Config files (<code>.normalize-pixelart.toml</code>) fill in anything the CLI doesn't set.</p>
+  <p class="fine">Full reference: <code>pixfix help process</code> or the
+  <a href="https://github.com/lovelaced/pixfix#cli-reference">README</a>.
+  Config files (<code>.pixfix.toml</code>) fill in anything the CLI doesn't set.</p>
 </section>
 
 <section class="section" id="agents">
@@ -165,7 +165,7 @@
     default, and <a href="llms.txt">llms.txt</a> / <a href="llms-full.txt">llms-full.txt</a>
     carry this whole manual in plain text.
   </p>
-  <pre class="json-demo"><code><span class="prompt">$</span> normalize-pixelart process sprite.png out.png --json
+  <pre class="json-demo"><code><span class="prompt">$</span> pixfix process sprite.png out.png --json
 <span class="j">{</span>
   <span class="jk">"grid"</span>: { <span class="jk">"pitch_x"</span>: <span class="jv">10.667</span>, <span class="jk">"phase"</span>: [<span class="jv">0.0</span>, <span class="jv">0.0</span>], <span class="jk">"confidence"</span>: <span class="jv">0.85</span>, <span class="jk">"source"</span>: <span class="js">"detected"</span> },
   <span class="jk">"logical_size"</span>: [<span class="jv">48</span>, <span class="jv">48</span>],
@@ -190,14 +190,14 @@
     Linux, and Windows on every release.
   </p>
   <p class="fine">
-    Grab it from the <a href="https://github.com/lovelaced/normalize-pixelart/releases">releases page</a>.
+    Grab it from the <a href="https://github.com/lovelaced/pixfix/releases">releases page</a>.
   </p>
 </section>
 
 </main>
 
 <footer class="footer">
-  <span>GPL — <a href="https://github.com/lovelaced/normalize-pixelart">source</a></span>
+  <span>GPL — <a href="https://github.com/lovelaced/pixfix">source</a></span>
   <span><a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">llms-full.txt</a></span>
 </footer>
 

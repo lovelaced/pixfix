@@ -1,11 +1,11 @@
-# normalize-pixelart — complete plain-text manual
+# pixfix — complete plain-text manual
 
 Rust CLI + desktop app (pixfix) that turns AI-generated "pixel art" — where
 the apparent pixels are misaligned, noisy, and rendered at fractional sizes —
 into clean, grid-aligned game assets.
 
-Install: cargo install normalize-pixelart
-Binary releases: https://github.com/lovelaced/normalize-pixelart/releases
+Install: cargo install pixfix
+Binary releases: https://github.com/lovelaced/pixfix/releases
 
 
 ## PIPELINE (stage order)
@@ -32,38 +32,38 @@ Binary releases: https://github.com/lovelaced/normalize-pixelart/releases
 
 ## COMMANDS
 
-normalize-pixelart process <INPUT> [OUTPUT] [flags]
+pixfix process <INPUT> [OUTPUT] [flags]
   Normalize one image. OUTPUT defaults to <stem>_normalized.<format ext>
   (extension always comes from --output-format, default png — never from
   the input). INPUT "-" reads stdin; OUTPUT "-" writes PNG to stdout
   (not combinable with --json).
 
-normalize-pixelart analyze <INPUT> [--sheet] [flags]
+pixfix analyze <INPUT> [--sheet] [flags]
   Inspect without writing anything: grid pitch/phase/confidence, logical
   size, unique colors, detected background and border coverage. --sheet
   adds the auto-split sprite count. Honors grid overrides.
 
-normalize-pixelart batch <INPUT> <OUTPUT_DIR> [flags]
+pixfix batch <INPUT> <OUTPUT_DIR> [flags]
   INPUT is a directory or glob (extensions match case-insensitively).
   Parallel; one bad file never aborts the run. Output paths are planned up
   front and collisions rejected (use --preserve-dirs to keep the input
   tree, --suffix to change naming, '' allowed). Partial failure exits 6.
 
-normalize-pixelart sheet <INPUT> [OUTPUT] [flags]
+pixfix sheet <INPUT> [OUTPUT] [flags]
   Sprite sheets. Fixed grid: --tile-width/--tile-height (+ --spacing,
   --margin). Auto-split: omit tile dims; tuned by --separator-threshold,
   --min-sprite-size, --pad. --output-dir also saves individual sprites;
   --no-normalize splits/reassembles without the pipeline. The sheet-level
   grid is detected once and rebased per tile.
 
-normalize-pixelart palette list|extract|fetch
+pixfix palette list|extract|fetch
   list: built-in palettes (pico-8, sweetie-16, endesga-32, endesga-64,
   gameboy, nes). extract <IMG> --colors N [-o file.hex] [--overwrite]:
   k-means medoid palette from an image, sorted, deterministic.
   fetch <SLUG> [-o file.hex] [--refresh]: download from lospec.com,
   cached in the platform cache dir.
 
-normalize-pixelart tui [INPUT]
+pixfix tui [INPUT]
   Interactive terminal editor; requires building with --features tui.
 
 
@@ -171,7 +171,7 @@ Batch NDJSON progress on stderr: {"event":"batch_started",...} then
    "status":..,"error":..} per file.
 
 
-## CONFIG FILE (.normalize-pixelart.toml, cwd-discovered or --config)
+## CONFIG FILE (.pixfix.toml, cwd-discovered or --config)
 
 Precedence: CLI flags > config file > built-in defaults.
 
@@ -187,22 +187,22 @@ Precedence: CLI flags > config file > built-in defaults.
 ## RECIPES
 
 Inspect, then process only if a grid was found:
-  normalize-pixelart analyze in.png --json | jq -e '.grid != null' \
-    && normalize-pixelart process in.png out.png --json
+  pixfix analyze in.png --json | jq -e '.grid != null' \
+    && pixfix process in.png out.png --json
 
 Force a known grid on a low-confidence image:
-  normalize-pixelart process in.png out.png --grid-size 10.667
+  pixfix process in.png out.png --grid-size 10.667
 
 True-resolution asset with a fixed palette and transparent background:
-  normalize-pixelart process in.png out.png --downscale-mode majority-vote \
+  pixfix process in.png out.png --downscale-mode majority-vote \
     --logical-size --palette pico-8 --remove-bg
 
 Green-screen removal (interior regions too), two keys:
-  normalize-pixelart process in.png out.png \
+  pixfix process in.png out.png \
     --chroma-key 00FF00 --chroma-key FF00FF
 
 Reproducible batch with preserved directory structure:
-  normalize-pixelart batch "art/**/*.png" out/ --preserve-dirs --seed 7
+  pixfix batch "art/**/*.png" out/ --preserve-dirs --seed 7
 
 Pipe through without touching disk:
-  cat in.png | normalize-pixelart process - - --quiet > out.png
+  cat in.png | pixfix process - - --quiet > out.png

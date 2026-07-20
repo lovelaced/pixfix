@@ -24,7 +24,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy -p normalize-pixelart --all-targets --features tui -- -D warnings
+      - run: cargo clippy -p pixfix --all-targets --features tui -- -D warnings
       - run: cargo test --locked --features tui
 
   # ── Coverage ──────────────────────────────────────────────────────────
@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
-      - run: cargo llvm-cov -p normalize-pixelart --features tui --locked --lcov --output-path lcov.info
+      - run: cargo llvm-cov -p pixfix --features tui --locked --lcov --output-path lcov.info
       - uses: codecov/codecov-action@v5
         with:
           files: lcov.info
@@ -51,7 +51,7 @@ jobs:
 
   # ── pixfix compile check ──────────────────────────────────────────────
   # The desktop app is a workspace member the root test job never builds;
-  # without this, PRs cannot catch pixfix breakage.
+  # without this, PRs cannot catch desktop-app breakage.
   check-pixfix:
     name: Check pixfix
     runs-on: ubuntu-latest
@@ -62,7 +62,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pixfix-check
+          key: desktop-check
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -71,7 +71,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev
-      - run: cargo clippy -p pixfix --all-targets --locked -- -D warnings
+      - run: cargo clippy -p pixfix-desktop --all-targets --locked -- -D warnings
 
   # ── CLI binaries ──────────────────────────────────────────────────────
   # Pure Rust, no system deps. Runs on push to master, tags, and manual dispatch.
@@ -103,19 +103,19 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf "$GITHUB_WORKSPACE/normalize-pixelart-${{ matrix.name }}.tar.gz" normalize-pixelart
+          tar czf "$GITHUB_WORKSPACE/pixfix-${{ matrix.name }}.tar.gz" pixfix
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           cd target/${{ matrix.target }}/release
-          7z a "$GITHUB_WORKSPACE/normalize-pixelart-${{ matrix.name }}.zip" normalize-pixelart.exe
+          7z a "$GITHUB_WORKSPACE/pixfix-${{ matrix.name }}.zip" pixfix.exe
 
       - uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.name }}
-          path: normalize-pixelart-${{ matrix.name }}.*
+          path: pixfix-${{ matrix.name }}.*
           if-no-files-found: error
 
   # ── Tauri desktop app ─────────────────────────────────────────────────
@@ -159,7 +159,7 @@ jobs:
 
       - name: Build Tauri app
         shell: bash
-        working-directory: pixfix
+        working-directory: desktop
         run: |
           bunx @tauri-apps/cli@^2 build \
             --target ${{ matrix.target }} \

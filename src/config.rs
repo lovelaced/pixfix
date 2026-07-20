@@ -67,7 +67,7 @@ pub struct SheetConfig {
 }
 
 /// Default config file name.
-pub const CONFIG_FILE_NAME: &str = ".normalize-pixelart.toml";
+pub const CONFIG_FILE_NAME: &str = ".pixfix.toml";
 
 /// Where the loaded config came from.
 #[derive(Debug, Clone, PartialEq, Eq)]

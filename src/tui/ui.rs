@@ -91,7 +91,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     // Title line
     let title = Line::from(vec![
         Span::styled(
-            " normalize-pixelart",
+            " pixfix",
             Style::default()
                 .fg(theme::LAVENDER)
                 .add_modifier(Modifier::BOLD),
@@ -201,7 +201,7 @@ fn draw_welcome_screen(frame: &mut Frame, area: Rect) {
     lines.extend([
         Line::from(""),
         Line::from(Span::styled(
-            "normalize-pixelart",
+            "pixfix",
             Style::default()
                 .fg(theme::LAVENDER)
                 .add_modifier(Modifier::BOLD),
@@ -225,7 +225,7 @@ fn draw_welcome_screen(frame: &mut Frame, area: Rect) {
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "or run: normalize-pixelart tui <path>",
+            "or run: pixfix tui <path>",
             Style::default().fg(theme::OVERLAY0),
         )),
     ]);

@@ -4,16 +4,16 @@ use std::time::Instant;
 use clap::Parser;
 use tracing::info;
 
-use normalize_pixelart::cli::{Cli, Commands, PaletteAction, PipelineFlags, ProcessArgs};
-use normalize_pixelart::color::palettes;
-use normalize_pixelart::config::{load_config, ConfigFile, ConfigSource};
-use normalize_pixelart::error::{exit, exit_code, NormalizeError, Result};
-use normalize_pixelart::image_util::io::{
+use pixfix::cli::{Cli, Commands, PaletteAction, PipelineFlags, ProcessArgs};
+use pixfix::color::palettes;
+use pixfix::config::{load_config, ConfigFile, ConfigSource};
+use pixfix::error::{exit, exit_code, NormalizeError, Result};
+use pixfix::image_util::io::{
     load_image, load_image_stdin, save_image_atomic, write_image_stdout, OutputFormat,
 };
-use normalize_pixelart::paths::check_writable;
-use normalize_pixelart::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
-use normalize_pixelart::report::{
+use pixfix::paths::check_writable;
+use pixfix::pipeline::{resolve_pipeline_config, run_pipeline, PipelineConfig};
+use pixfix::report::{
     hex, AnalyzeReport, BatchFileReport, BatchReport, BatchSummaryReport, FileStatus, GridReport,
     ProcessReport, Reporter, SheetReport,
 };
@@ -73,7 +73,7 @@ fn dispatch(cli: Cli, reporter: &Reporter) -> Result<ExitCode> {
         #[cfg(feature = "tui")]
         Commands::Tui(args) => {
             let (config, _, _) = build_config(&args.pipeline, &config_file)?;
-            normalize_pixelart::tui::run_tui(args.input, config)
+            pixfix::tui::run_tui(args.input, config)
                 .map_err(|e| NormalizeError::InvalidInput(format!("TUI error: {}", e)))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -222,12 +222,12 @@ fn run_process(
 }
 
 fn run_analyze(
-    args: normalize_pixelart::cli::AnalyzeArgs,
+    args: pixfix::cli::AnalyzeArgs,
     config_file: &ConfigFile,
     reporter: &Reporter,
 ) -> Result<ExitCode> {
-    use normalize_pixelart::image_util::histogram::ColorHistogram;
-    use normalize_pixelart::pipeline::{background, grid_detect, PipelineState};
+    use pixfix::image_util::histogram::ColorHistogram;
+    use pixfix::pipeline::{background, grid_detect, PipelineState};
 
     let (config, _, grid_overridden) = build_config(&args.pipeline, config_file)?;
 
@@ -248,12 +248,12 @@ fn run_analyze(
     let unique_colors = ColorHistogram::from_image(&state.image).unique_colors() as u32;
 
     let sheet_sprites = if args.sheet {
-        let auto_config = normalize_pixelart::spritesheet::AutoSplitConfig {
+        let auto_config = pixfix::spritesheet::AutoSplitConfig {
             bg_color: config.background.bg_color,
             tolerance: config.background.color_tolerance,
             ..Default::default()
         };
-        normalize_pixelart::spritesheet::auto_split_sheet(&state.image, &auto_config)
+        pixfix::spritesheet::auto_split_sheet(&state.image, &auto_config)
             .ok()
             .map(|(tiles, _, _)| tiles.len() as u32)
     } else {
@@ -338,17 +338,17 @@ fn run_analyze(
 }
 
 fn run_batch_command(
-    args: normalize_pixelart::cli::BatchArgs,
+    args: pixfix::cli::BatchArgs,
     config_file: &ConfigFile,
     reporter: &Reporter,
 ) -> Result<ExitCode> {
-    use normalize_pixelart::batch::{BatchEvent, BatchOptions};
-    use normalize_pixelart::report::ProgressEvent;
+    use pixfix::batch::{BatchEvent, BatchOptions};
+    use pixfix::report::ProgressEvent;
 
     let (config, _, _) = build_config(&args.pipeline, config_file)?;
 
     // Resolve input files via glob
-    let inputs = normalize_pixelart::batch::resolve_inputs(&args.input)?;
+    let inputs = pixfix::batch::resolve_inputs(&args.input)?;
     let total = inputs.files.len();
     if total == 0 {
         return Err(NormalizeError::InvalidInput(format!(
@@ -447,8 +447,7 @@ fn run_batch_command(
         BatchEvent::Finished { .. } => bar.finish_and_clear(),
     };
 
-    let result =
-        normalize_pixelart::batch::run_batch(&inputs, &args.output, &config, &opts, progress)?;
+    let result = pixfix::batch::run_batch(&inputs, &args.output, &config, &opts, progress)?;
 
     reporter.info(format_args!(
         "Batch complete: {} succeeded, {} failed, {} skipped",
@@ -493,7 +492,7 @@ fn run_batch_command(
 }
 
 fn run_sheet_command(
-    args: normalize_pixelart::cli::SheetArgs,
+    args: pixfix::cli::SheetArgs,
     config_file: &ConfigFile,
     reporter: &Reporter,
 ) -> Result<ExitCode> {
@@ -524,17 +523,10 @@ fn run_sheet_command(
                     "--no-normalize is not supported in fixed-grid mode".to_string(),
                 )
             })?;
-            normalize_pixelart::spritesheet::process_sheet(
-                &image,
-                tw,
-                th,
-                args.spacing,
-                args.margin,
-                &config,
-            )?
+            pixfix::spritesheet::process_sheet(&image, tw, th, args.spacing, args.margin, &config)?
         }
         (None, None) => {
-            use normalize_pixelart::spritesheet::{process_sheet_auto, AutoSplitConfig};
+            use pixfix::spritesheet::{process_sheet_auto, AutoSplitConfig};
 
             let bg_color = args.pipeline.bg_color.or(file_options.bg_color);
             let tolerance = args
@@ -666,11 +658,8 @@ fn run_palette_list(reporter: &Reporter) -> Result<ExitCode> {
 }
 
 #[cfg(feature = "lospec")]
-fn run_palette_fetch(
-    args: normalize_pixelart::cli::PaletteFetchArgs,
-    reporter: &Reporter,
-) -> Result<ExitCode> {
-    use normalize_pixelart::color::lospec;
+fn run_palette_fetch(args: pixfix::cli::PaletteFetchArgs, reporter: &Reporter) -> Result<ExitCode> {
+    use pixfix::color::lospec;
 
     reporter.info(format_args!(
         "Fetching palette '{}' from Lospec...",
@@ -706,12 +695,12 @@ fn run_palette_fetch(
 }
 
 fn run_palette_extract(
-    args: normalize_pixelart::cli::PaletteExtractArgs,
+    args: pixfix::cli::PaletteExtractArgs,
     reporter: &Reporter,
 ) -> Result<ExitCode> {
-    use normalize_pixelart::color::kmeans::{kmeans_weighted, weighted_medoids, KmeansConfig};
-    use normalize_pixelart::color::oklab::rgba_to_oklab;
-    use normalize_pixelart::image_util::histogram::ColorHistogram;
+    use pixfix::color::kmeans::{kmeans_weighted, weighted_medoids, KmeansConfig};
+    use pixfix::color::oklab::rgba_to_oklab;
+    use pixfix::image_util::histogram::ColorHistogram;
 
     let image = load_image(&args.input)?;
     reporter.info(format_args!(

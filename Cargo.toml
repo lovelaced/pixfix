@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "pixfix"]
+members = [".", "desktop"]
 
 [workspace.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -12,7 +12,7 @@ strip = true
 codegen-units = 1
 
 [package]
-name = "normalize-pixelart"
+name = "pixfix"
 version = "0.1.0"
 edition = "2021"
 description = "Normalize AI-generated pixel art into clean, grid-aligned game assets"

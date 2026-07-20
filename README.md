@@ -12,12 +12,12 @@
 **Clean up AI-generated pixel art.**<br>
 Snap to grid. Remove AA fuzz. Reduce to a palette. Remove backgrounds.
 
-[![CI](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml/badge.svg)](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/lovelaced/normalize-pixelart/branch/master/graph/badge.svg)](https://codecov.io/gh/lovelaced/normalize-pixelart)
+[![CI](https://github.com/lovelaced/pixfix/actions/workflows/ci.yml/badge.svg)](https://github.com/lovelaced/pixfix/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/lovelaced/pixfix/branch/master/graph/badge.svg)](https://codecov.io/gh/lovelaced/pixfix)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/lovelaced/normalize-pixelart?include_prereleases&label=release)](https://github.com/lovelaced/normalize-pixelart/releases)
+[![Release](https://img.shields.io/github/v/release/lovelaced/pixfix?include_prereleases&label=release)](https://github.com/lovelaced/pixfix/releases)
 
-[Docs](https://lovelaced.github.io/normalize-pixelart/) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
+[Docs](https://lovelaced.github.io/pixfix/) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
 
 </div>
 
@@ -86,10 +86,10 @@ Download the latest release for your platform:
 
 | Platform | Download |
 |:---------|:---------|
-| **macOS** (Apple Silicon) | [`.dmg`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **macOS** (Intel) | [`.dmg`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **Windows** | [`.msi`](https://github.com/lovelaced/normalize-pixelart/releases/latest) · [`.exe` installer](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **Linux** | [`.deb`](https://github.com/lovelaced/normalize-pixelart/releases/latest) · [`.AppImage`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
+| **macOS** (Apple Silicon) | [`.dmg`](https://github.com/lovelaced/pixfix/releases/latest) |
+| **macOS** (Intel) | [`.dmg`](https://github.com/lovelaced/pixfix/releases/latest) |
+| **Windows** | [`.msi`](https://github.com/lovelaced/pixfix/releases/latest) · [`.exe` installer](https://github.com/lovelaced/pixfix/releases/latest) |
+| **Linux** | [`.deb`](https://github.com/lovelaced/pixfix/releases/latest) · [`.AppImage`](https://github.com/lovelaced/pixfix/releases/latest) |
 
 </div>
 
@@ -97,14 +97,14 @@ Download the latest release for your platform:
 
 ```bash
 # From source (requires Rust 1.70+)
-git clone https://github.com/lovelaced/normalize-pixelart.git
-cd normalize-pixelart
+git clone https://github.com/lovelaced/pixfix.git
+cd pixfix
 cargo build --release
 
-# Binary at target/release/normalize-pixelart
+# Binary at target/release/pixfix
 ```
 
-Pre-built CLI binaries for all platforms are also available on the [Releases](https://github.com/lovelaced/normalize-pixelart/releases) page.
+Pre-built CLI binaries for all platforms are also available on the [Releases](https://github.com/lovelaced/pixfix/releases) page.
 
 ---
 
@@ -137,28 +137,28 @@ Pre-built CLI binaries for all platforms are also available on the [Releases](ht
 
 ```bash
 # Auto-detect grid, normalize
-normalize-pixelart process input.png output.png
+pixfix process input.png output.png
 
 # Force grid size, snap to PICO-8 palette
-normalize-pixelart process input.png output.png --grid-size 4 --palette pico-8
+pixfix process input.png output.png --grid-size 4 --palette pico-8
 
 # Remove background
-normalize-pixelart process input.png output.png --grid-size 4 --remove-bg
+pixfix process input.png output.png --grid-size 4 --remove-bg
 
 # Chroma key: make a color transparent everywhere (green-screen style)
-normalize-pixelart process input.png output.png --chroma-key 00FF00
+pixfix process input.png output.png --chroma-key 00FF00
 
 # Inspect without writing anything
-normalize-pixelart analyze input.png --json
+pixfix analyze input.png --json
 
 # Batch process a folder
-normalize-pixelart batch sprites/ output/ --grid-size 4 --palette sweetie-16
+pixfix batch sprites/ output/ --grid-size 4 --palette sweetie-16
 
 # Auto-split an AI sprite sheet
-normalize-pixelart sheet ai_sheet.png --output-dir sprites/
+pixfix sheet ai_sheet.png --output-dir sprites/
 
 # Interactive terminal editor (Sixel/halfblock preview)
-normalize-pixelart tui input.png
+pixfix tui input.png
 ```
 
 ---
@@ -235,7 +235,7 @@ For each pixel, examines its 8-connected neighbors. If the pixel lies "between" 
 ### `process` — Normalize a single image
 
 ```
-normalize-pixelart process [OPTIONS] <INPUT> [OUTPUT]
+pixfix process [OPTIONS] <INPUT> [OUTPUT]
 ```
 
 Output defaults to `<input>_normalized.png`.
@@ -321,7 +321,7 @@ output to write PNG to stdout for piping.
 ### `analyze` — Inspect without writing
 
 ```bash
-normalize-pixelart analyze input.png --json
+pixfix analyze input.png --json
 ```
 
 Runs grid detection, background detection, and color counting with zero
@@ -332,7 +332,7 @@ scripts and agents that want to look before they process.
 ### `batch` — Process multiple images
 
 ```
-normalize-pixelart batch [OPTIONS] <INPUT> <OUTPUT_DIR>
+pixfix batch [OPTIONS] <INPUT> <OUTPUT_DIR>
 ```
 
 `INPUT` can be a directory or glob pattern (extensions match
@@ -351,7 +351,7 @@ partial failure exits with code 6.
 ### `sheet` — Sprite sheet processing
 
 ```
-normalize-pixelart sheet [OPTIONS] <INPUT> [OUTPUT]
+pixfix sheet [OPTIONS] <INPUT> [OUTPUT]
 ```
 
 **Fixed grid** — specify `--tile-width` and `--tile-height` for known layouts.
@@ -377,7 +377,7 @@ normalize-pixelart sheet [OPTIONS] <INPUT> [OUTPUT]
 ### `tui` — Interactive terminal editor
 
 ```bash
-normalize-pixelart tui [INPUT]
+pixfix tui [INPUT]
 ```
 
 Terminal UI with live image preview (Sixel/halfblock). Requires building with
@@ -387,9 +387,9 @@ feature set.
 ### `palette` — Palette utilities
 
 ```bash
-normalize-pixelart palette list                        # Show built-in palettes
-normalize-pixelart palette fetch endesga-32            # Download from Lospec
-normalize-pixelart palette extract input.png -o p.hex  # Extract from image
+pixfix palette list                        # Show built-in palettes
+pixfix palette fetch endesga-32            # Download from Lospec
+pixfix palette extract input.png -o p.hex  # Extract from image
 ```
 
 Fetched palettes are cached in the platform cache directory; `--refresh`
@@ -406,12 +406,12 @@ except errors. Results are deterministic: the same input and `--seed`
 produce identical bytes.
 
 For language models there's a plain-text version of the whole manual:
-[llms.txt](https://lovelaced.github.io/normalize-pixelart/llms.txt) and
-[llms-full.txt](https://lovelaced.github.io/normalize-pixelart/llms-full.txt).
+[llms.txt](https://lovelaced.github.io/pixfix/llms.txt) and
+[llms-full.txt](https://lovelaced.github.io/pixfix/llms-full.txt).
 
 ```bash
-normalize-pixelart analyze sprite.png --json | jq .grid.pitch_x
-normalize-pixelart process sprite.png out.png --json | jq .colors_after
+pixfix analyze sprite.png --json | jq .grid.pitch_x
+pixfix process sprite.png out.png --json | jq .colors_after
 ```
 
 Exit codes:
@@ -429,7 +429,7 @@ Exit codes:
 
 ## Config File
 
-Save settings in `.normalize-pixelart.toml` — CLI arguments override config
+Save settings in `.pixfix.toml` — CLI arguments override config
 values, which override the built-in defaults. An explicit `--config` path
 that doesn't exist is an error; `--no-config` ignores config files entirely
 (useful for scripted runs in arbitrary directories).

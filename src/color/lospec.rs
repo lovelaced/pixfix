@@ -1,7 +1,7 @@
 //! Fetch palettes from the Lospec palette database (https://lospec.com).
 //!
 //! Palettes are cached in the platform cache directory
-//! (`dirs::cache_dir()/normalize-pixelart/palettes/{slug}.hex` — e.g.
+//! (`dirs::cache_dir()/pixfix/palettes/{slug}.hex` — e.g.
 //! `~/Library/Caches` on macOS, `~/.cache` on Linux) to avoid repeated
 //! network requests. The cache doubles as user-editable .hex palette files.
 
@@ -123,7 +123,7 @@ fn parse_hex_rgb(hex: &str) -> std::result::Result<[u8; 3], String> {
 
 /// Get the cache directory path.
 fn cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("normalize-pixelart").join("palettes"))
+    dirs::cache_dir().map(|d| d.join("pixfix").join("palettes"))
 }
 
 /// Try to load a cached palette.

@@ -16,7 +16,7 @@ test_images/
 !screenshots/**
 
 # Allow Tauri app icons
-!pixfix/icons/**
+!desktop/icons/**
 
 # Editor
 *.swp
@@ -27,4 +27,4 @@ test_images/
 .DS_Store
 
 # Built frontend bundle (bun build output; CI and tauri hooks rebuild it)
-pixfix/ui/app.js
+desktop/ui/app.js

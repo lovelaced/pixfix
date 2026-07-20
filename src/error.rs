@@ -1,4 +1,4 @@
-//! Typed errors for the normalize-pixelart library, plus the CLI exit-code
+//! Typed errors for the pixfix library, plus the CLI exit-code
 //! policy derived from them.
 
 use std::path::PathBuf;

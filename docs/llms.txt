@@ -1,4 +1,4 @@
-# normalize-pixelart
+# pixfix
 
 > Rust CLI and desktop app that normalizes AI-generated pixel art into clean,
 > grid-aligned game assets. Detects the pixel grid (including fractional
@@ -9,9 +9,9 @@
 > analyze subcommand that inspects without writing.
 
 Key facts:
-- Install: `cargo install normalize-pixelart` (binary releases on GitHub).
-- Basic use: `normalize-pixelart process input.png` writes `input_normalized.png`.
-- Inspect first: `normalize-pixelart analyze input.png --json`.
+- Install: `cargo install pixfix` (binary releases on GitHub).
+- Basic use: `pixfix process input.png` writes `input_normalized.png`.
+- Inspect first: `pixfix analyze input.png --json`.
 - Exit codes: 0 ok, 2 usage/config, 3 input unreadable, 4 processing failed,
   5 output exists, 6 batch partial failure.
 - With `--json`, exactly one JSON document goes to stdout; logs and NDJSON
@@ -21,6 +21,6 @@ Key facts:
 
 ## Docs
 
-- [Full plain-text manual](https://lovelaced.github.io/normalize-pixelart/llms-full.txt): every command, flag, JSON field, and config key
-- [README](https://raw.githubusercontent.com/lovelaced/normalize-pixelart/master/README.md): install, examples, CLI reference
-- [Source](https://github.com/lovelaced/normalize-pixelart): GPL, Rust workspace (CLI library + Tauri desktop app)
+- [Full plain-text manual](https://lovelaced.github.io/pixfix/llms-full.txt): every command, flag, JSON field, and config key
+- [README](https://raw.githubusercontent.com/lovelaced/pixfix/master/README.md): install, examples, CLI reference
+- [Source](https://github.com/lovelaced/pixfix): GPL, Rust workspace (CLI library + Tauri desktop app)

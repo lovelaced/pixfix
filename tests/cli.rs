@@ -8,7 +8,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 fn cmd() -> Command {
-    let mut c = Command::cargo_bin("normalize-pixelart").unwrap();
+    let mut c = Command::cargo_bin("pixfix").unwrap();
     // Tests must not pick up a developer's cwd config file.
     c.arg("--no-config");
     c
@@ -33,7 +33,7 @@ fn missing_input_exits_3() {
 
 #[test]
 fn missing_explicit_config_exits_2() {
-    let mut c = Command::cargo_bin("normalize-pixelart").unwrap();
+    let mut c = Command::cargo_bin("pixfix").unwrap();
     c.args(["process", "x.png", "y.png", "--config", "/nope.toml"])
         .assert()
         .failure()
