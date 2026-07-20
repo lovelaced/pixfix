@@ -406,7 +406,7 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
 
-    if diag.grid_variance_scores.is_empty() {
+    if diag.grid_scores.is_empty() {
         let p = Paragraph::new("Grid detection was skipped")
             .style(Style::default().fg(theme::OVERLAY0));
         frame.render_widget(p, inner);
@@ -414,12 +414,12 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let max_score = diag
-        .grid_variance_scores
+        .grid_scores
         .iter()
         .map(|(_, s)| *s)
         .fold(0.0f32, f32::max);
     let best_size = diag
-        .grid_variance_scores
+        .grid_scores
         .iter()
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(s, _)| *s);
@@ -428,7 +428,12 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(""));
-    for &(size, score) in &diag.grid_variance_scores {
+    for &(size, score) in &diag.grid_scores {
+        let size_label = if size.fract() == 0.0 {
+            format!("{}", size as u32)
+        } else {
+            format!("{:.2}", size)
+        };
         let fill = if max_score > 0.0 {
             ((score / max_score) * bar_width) as usize
         } else {
@@ -447,7 +452,7 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("  {:>2}: ", size),
+                format!("  {:>5}: ", size_label),
                 Style::default().fg(theme::SUBTEXT1),
             ),
             Span::styled(bar, Style::default().fg(bar_color)),
@@ -528,20 +533,15 @@ fn draw_color_histogram(frame: &mut Frame, app: &App, area: Rect) {
             ),
         ]));
         if let Some(ref diag) = app.diagnostics {
-            if let Some(best) = diag
-                .grid_variance_scores
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-            {
-                if best.0 > 1 {
-                    lines.push(Line::from(vec![
-                        Span::styled("  Logical: ", Style::default().fg(theme::SUBTEXT1)),
-                        Span::styled(
-                            format!("{}x{}", img.width() / best.0, img.height() / best.0),
-                            Style::default().fg(theme::TEAL),
-                        ),
-                    ]));
-                }
+            if let Some(grid) = diag.grid_best_guess {
+                let (lw, lh) = grid.logical_size(img.width(), img.height());
+                lines.push(Line::from(vec![
+                    Span::styled("  Logical: ", Style::default().fg(theme::SUBTEXT1)),
+                    Span::styled(
+                        format!("{}x{}", lw, lh),
+                        Style::default().fg(theme::TEAL),
+                    ),
+                ]));
             }
         }
     }

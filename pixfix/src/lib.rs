@@ -52,17 +52,17 @@ impl Default for AppState {
 struct ImageInfo {
     width: u32,
     height: u32,
-    grid_size: Option<u32>,
+    grid_size: Option<f32>,
     grid_confidence: Option<f32>,
     unique_colors: usize,
-    grid_scores: Vec<(u32, f32)>,
+    grid_scores: Vec<(f32, f32)>,
     histogram: Vec<ColorEntry>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProcessConfig {
-    grid_size: Option<u32>,
+    grid_size: Option<f32>,
     grid_phase_x: Option<u32>,
     grid_phase_y: Option<u32>,
     max_grid_candidate: Option<u32>,
@@ -97,10 +97,10 @@ struct LospecResult {
 struct ProcessResult {
     width: u32,
     height: u32,
-    grid_size: Option<u32>,
+    grid_size: Option<f32>,
     grid_confidence: Option<f32>,
     unique_colors: usize,
-    grid_scores: Vec<(u32, f32)>,
+    grid_scores: Vec<(f32, f32)>,
     histogram: Vec<ColorEntry>,
 }
 
@@ -310,10 +310,10 @@ async fn open_image(path: String, state: State<'_, Mutex<AppState>>) -> Result<I
     let info = ImageInfo {
         width: img.width(),
         height: img.height(),
-        grid_size: pipeline_state.grid_size,
+        grid_size: pipeline_state.grid.map(|g| g.pitch_x),
         grid_confidence: pipeline_state.diagnostics.grid_confidence,
         unique_colors,
-        grid_scores: pipeline_state.diagnostics.grid_variance_scores.clone(),
+        grid_scores: pipeline_state.diagnostics.grid_scores.clone(),
         histogram,
     };
 
@@ -342,10 +342,10 @@ async fn process(pc: ProcessConfig, state: State<'_, Mutex<AppState>>) -> Result
     let result = ProcessResult {
         width: processed.width(),
         height: processed.height(),
-        grid_size: pipeline_state.grid_size,
+        grid_size: pipeline_state.grid.map(|g| g.pitch_x),
         grid_confidence: pipeline_state.diagnostics.grid_confidence,
         unique_colors,
-        grid_scores: pipeline_state.diagnostics.grid_variance_scores.clone(),
+        grid_scores: pipeline_state.diagnostics.grid_scores.clone(),
         histogram,
     };
 

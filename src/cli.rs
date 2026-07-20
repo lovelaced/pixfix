@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::error::{NormalizeError, Result};
+use crate::error::Result;
 use crate::pipeline::options::{PaletteSource, PipelineOptions};
 
 #[derive(Parser, Debug)]
@@ -68,9 +68,10 @@ pub struct TuiArgs {
     .conflicts_with("no_quantize"))]
 pub struct PipelineFlags {
     // --- Grid Detection ---
-    /// Override auto-detected grid size (pixels per logical pixel)
+    /// Override auto-detected grid size in pixels per logical pixel
+    /// (fractional values like 10.667 are allowed)
     #[arg(long)]
-    pub grid_size: Option<u32>,
+    pub grid_size: Option<f32>,
 
     /// Override grid phase offset as "X,Y" (default: auto-detect)
     #[arg(long, value_parser = parse_phase, requires = "grid_size")]

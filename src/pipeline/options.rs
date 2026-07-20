@@ -48,7 +48,7 @@ impl PaletteSource {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PipelineOptions {
     // Grid detection
-    pub grid_size: Option<u32>,
+    pub grid_size: Option<f32>,
     pub grid_phase: Option<(u32, u32)>,
     pub max_grid_candidate: Option<u32>,
     pub no_grid_detect: Option<bool>,
@@ -99,11 +99,11 @@ impl PipelineOptions {
     /// All pipeline defaults live here and nowhere else.
     pub fn into_config(self) -> Result<PipelineConfig> {
         if let Some(size) = self.grid_size {
-            if size < 2 {
+            if !size.is_finite() || size < 2.0 {
                 return Err(NormalizeError::InvalidGridSize(size));
             }
             if let Some((px, py)) = self.grid_phase {
-                if px >= size || py >= size {
+                if px as f32 >= size || py as f32 >= size {
                     return Err(NormalizeError::InvalidPhase { x: px, y: py });
                 }
             }
@@ -149,6 +149,7 @@ impl PipelineOptions {
             grid: GridDetectConfig {
                 override_size: self.grid_size,
                 override_phase: self.grid_phase,
+                override_grid: None,
                 max_candidate: self.max_grid_candidate.unwrap_or(32),
                 skip: skip_detect,
             },
@@ -311,7 +312,7 @@ mod tests {
         // Regression: grid.phase_x/phase_y used to be parsed but never read.
         let file = file_options("[grid]\nsize = 8\nphase_x = 2\nphase_y = 3\n");
         let config = resolve_pipeline_config(PipelineOptions::default(), file).unwrap();
-        assert_eq!(config.grid.override_size, Some(8));
+        assert_eq!(config.grid.override_size, Some(8.0));
         assert_eq!(config.grid.override_phase, Some((2, 3)));
     }
 
@@ -337,16 +338,16 @@ mod tests {
     #[test]
     fn validation_rejects_bad_grid() {
         let bad_size = PipelineOptions {
-            grid_size: Some(0),
+            grid_size: Some(0.0),
             ..Default::default()
         };
         assert!(matches!(
             bad_size.into_config(),
-            Err(NormalizeError::InvalidGridSize(0))
+            Err(NormalizeError::InvalidGridSize(s)) if s == 0.0
         ));
 
         let bad_phase = PipelineOptions {
-            grid_size: Some(4),
+            grid_size: Some(4.0),
             grid_phase: Some((4, 0)),
             ..Default::default()
         };

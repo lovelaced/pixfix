@@ -30,7 +30,7 @@ pub enum NormalizeError {
     },
 
     #[error("invalid grid size {0}: must be >= 2")]
-    InvalidGridSize(u32),
+    InvalidGridSize(f32),
 
     #[error("invalid grid phase ({x}, {y}): must be within the image and smaller than the grid size")]
     InvalidPhase { x: u32, y: u32 },
@@ -42,7 +42,7 @@ pub enum NormalizeError {
     ImageTooSmall {
         width: u32,
         height: u32,
-        grid_size: u32,
+        grid_size: f32,
     },
 
     #[error("palette error: {0}")]

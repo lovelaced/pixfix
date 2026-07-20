@@ -128,15 +128,15 @@ pub fn assemble_sheet(
 fn make_tile_config(image: &RgbaImage, config: &PipelineConfig) -> PipelineConfig {
     let mut tc = config.clone();
 
-    // Detect grid once on the full sheet so every tile uses the same grid size/phase.
-    if !tc.grid.skip && tc.grid.override_size.is_none() {
+    // Detect grid once on the full sheet so every tile uses the same grid.
+    // NOTE: the sheet-level phase is carried verbatim for now; per-tile
+    // rebasing (correct for margins/spacing not a multiple of the pitch)
+    // lands with Tile origins.
+    if !tc.grid.skip && tc.grid.override_size.is_none() && tc.grid.override_grid.is_none() {
         let mut temp = PipelineState::new(image.clone());
         if grid_detect::detect_grid(&mut temp, &tc.grid).is_ok() {
-            if let Some(gs) = temp.grid_size {
-                tc.grid.override_size = Some(gs);
-            }
-            if let Some(phase) = temp.grid_phase {
-                tc.grid.override_phase = Some(phase);
+            if let Some(grid) = temp.grid {
+                tc.grid.override_grid = Some(grid);
             }
         }
     }

@@ -4,7 +4,21 @@ use rayon::prelude::*;
 use tracing::{debug, info};
 
 use crate::color::oklab::{oklab_distance_sq, rgba_to_oklab};
-use crate::pipeline::{GridDetectConfig, PipelineState};
+use crate::pipeline::{Grid, GridDetectConfig, PipelineState};
+
+/// Resolve a manual grid override from the config, if any.
+///
+/// `override_grid` (programmatic, e.g. per sprite-sheet tile) wins over
+/// `override_size`/`override_phase`. Phase defaults to (0, 0) here; the
+/// detection path auto-detects a better phase when only the size is given.
+pub fn override_grid(config: &GridDetectConfig) -> Option<Grid> {
+    if let Some(grid) = config.override_grid {
+        return Some(grid);
+    }
+    config
+        .override_size
+        .map(|size| Grid::from_size_phase(size, config.override_phase.unwrap_or((0, 0))))
+}
 
 /// Result of grid detection for a single candidate.
 #[derive(Debug, Clone)]
@@ -33,26 +47,33 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
     let height = image.height();
 
     // Handle overrides
+    if let Some(grid) = config.override_grid {
+        grid.validate(width, height)?;
+        info!(?grid, "Using full grid override");
+        state.grid = Some(grid);
+        return Ok(());
+    }
     if let Some(size) = config.override_size {
-        if let Some(phase) = config.override_phase {
+        let grid = if let Some(phase) = config.override_phase {
             // Both size and phase overridden — use as-is
             info!(grid_size = size, phase_x = phase.0, phase_y = phase.1, "Using override grid size and phase");
-            state.grid_size = Some(size);
-            state.grid_phase = Some(phase);
-            return Ok(());
-        }
-
-        // Size overridden but phase not — auto-detect best phase for this size
-        let oklab_pixels: Vec<Oklab> = image.pixels().map(|p| rgba_to_oklab(*p)).collect();
-        let best_phase = find_best_phase(&oklab_pixels, width, height, size);
-        info!(
-            grid_size = size,
-            phase_x = best_phase.0,
-            phase_y = best_phase.1,
-            "Using override grid size with auto-detected phase"
-        );
-        state.grid_size = Some(size);
-        state.grid_phase = Some(best_phase);
+            Grid::from_size_phase(size, phase)
+        } else if size.fract() == 0.0 {
+            // Integer size overridden but phase not — auto-detect best phase
+            let oklab_pixels: Vec<Oklab> = image.pixels().map(|p| rgba_to_oklab(*p)).collect();
+            let best_phase = find_best_phase(&oklab_pixels, width, height, size as u32);
+            info!(
+                grid_size = size,
+                phase_x = best_phase.0,
+                phase_y = best_phase.1,
+                "Using override grid size with auto-detected phase"
+            );
+            Grid::from_size_phase(size, best_phase)
+        } else {
+            Grid::from_size_phase(size, (0, 0))
+        };
+        grid.validate(width, height)?;
+        state.grid = Some(grid);
         return Ok(());
     }
 
@@ -91,8 +112,8 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
         debug!(grid_size = r.grid_size, score = r.score, "Coarse pass");
         state
             .diagnostics
-            .grid_variance_scores
-            .push((r.grid_size, r.score));
+            .grid_scores
+            .push((r.grid_size as f32, r.score));
     }
 
     // Sort by score descending
@@ -187,8 +208,9 @@ pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Resu
         "Grid detected"
     );
 
-    state.grid_size = Some(best.grid_size);
-    state.grid_phase = Some((best.phase_x, best.phase_y));
+    let grid = Grid::from_integer(best.grid_size, (best.phase_x, best.phase_y));
+    state.grid = Some(grid);
+    state.diagnostics.grid_best_guess = Some(grid);
     state.diagnostics.grid_confidence = Some(confidence);
 
     Ok(())
@@ -440,8 +462,7 @@ mod tests {
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(4));
-        assert_eq!(state.grid_phase, Some((0, 0)));
+        assert_eq!(state.grid, Some(Grid::from_integer(4, (0, 0))));
     }
 
     #[test]
@@ -454,7 +475,7 @@ mod tests {
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(2));
+        assert_eq!(state.grid.unwrap().pitch_x, 2.0);
     }
 
     #[test]
@@ -467,7 +488,7 @@ mod tests {
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(8));
+        assert_eq!(state.grid.unwrap().pitch_x, 8.0);
     }
 
     #[test]
@@ -480,22 +501,37 @@ mod tests {
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(4));
+        assert_eq!(state.grid.unwrap().pitch_x, 4.0);
     }
 
     #[test]
     fn test_override_grid_size() {
         let img = make_synthetic(8, 8, 4);
         let config = GridDetectConfig {
-            override_size: Some(6),
+            override_size: Some(6.0),
             override_phase: Some((1, 2)),
             ..Default::default()
         };
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(6));
-        assert_eq!(state.grid_phase, Some((1, 2)));
+        assert_eq!(state.grid, Some(Grid::from_integer(6, (1, 2))));
+    }
+
+    #[test]
+    fn test_override_applies_when_detection_skipped() {
+        // run_pipeline handles skip+override; here assert override_grid()
+        // resolves the config into the same grid detect_grid would store.
+        let config = GridDetectConfig {
+            override_size: Some(6.0),
+            override_phase: Some((1, 2)),
+            skip: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            override_grid(&config),
+            Some(Grid::from_integer(6, (1, 2)))
+        );
     }
 
     #[test]
@@ -540,7 +576,8 @@ mod tests {
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
 
-        assert_eq!(state.grid_size, Some(4));
-        assert_eq!(state.grid_phase, Some((1, 1)));
+        let grid = state.grid.unwrap();
+        assert_eq!(grid.pitch_x, 4.0);
+        assert_eq!(grid.display_phase(), (1.0, 1.0));
     }
 }

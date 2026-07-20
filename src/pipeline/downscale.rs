@@ -1,4 +1,4 @@
-use crate::error::{NormalizeError, Result};
+use crate::error::Result;
 use image::{Rgba, RgbaImage};
 use std::collections::HashMap;
 use tracing::info;
@@ -9,9 +9,9 @@ use crate::pipeline::PipelineState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum DownscaleMode {
     /// Snap: clean up each block IN-PLACE without reducing resolution.
-    /// For each NxN block, finds 1-2 representative colors and snaps every
-    /// pixel to the nearest one. Preserves dithering, gradients, and lighting
-    /// patterns while aligning to the grid. Best for AI art.
+    /// For each block, finds the dominant color and snaps every pixel to it.
+    /// Preserves dithering, gradients, and lighting patterns while aligning
+    /// to the grid. Best for AI art.
     #[default]
     Snap,
     /// Center-weighted: pixels near the block center have more influence.
@@ -52,40 +52,38 @@ impl std::str::FromStr for DownscaleMode {
     }
 }
 
+/// A block's pixel span: `[x0, x1) × [y0, y1)`.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    x0: u32,
+    x1: u32,
+    y0: u32,
+    y1: u32,
+}
+
 /// Normalize the image to the detected grid.
 ///
-/// In `Snap` mode: works at original resolution — for each NxN block,
-/// finds representative colors and snaps every pixel to the nearest one.
-/// Preserves dithering, gradients, and lighting patterns.
+/// In `Snap` mode: works at original resolution — for each block, finds the
+/// dominant color and snaps every pixel to it.
 ///
 /// In other modes: reduces to logical pixel resolution (1 color per block).
 /// The pipeline orchestrator handles any subsequent resizing.
-pub fn majority_vote_downscale(
-    state: &mut PipelineState,
-    mode: DownscaleMode,
-) -> Result<()> {
-    let grid_size = state
-        .grid_size
-        .expect("majority_vote_downscale requires grid_size to be set");
-    let (phase_x, phase_y) = state.grid_phase.unwrap_or((0, 0));
+///
+/// Blocks come from [`Grid::edges_x`]/[`Grid::edges_y`], so margins and
+/// trailing remainders are processed as clipped partial blocks rather than
+/// skipped.
+pub fn majority_vote_downscale(state: &mut PipelineState, mode: DownscaleMode) -> Result<()> {
+    let grid = state
+        .grid
+        .expect("majority_vote_downscale requires a detected or overridden grid");
     let image = &state.image;
     let width = image.width();
     let height = image.height();
 
-    if grid_size < 2 {
-        return Ok(()); // Nothing to do
-    }
-
-    let blocks_w = (width - phase_x) / grid_size;
-    let blocks_h = (height - phase_y) / grid_size;
-
-    if blocks_w == 0 || blocks_h == 0 {
-        return Err(NormalizeError::ImageTooSmall {
-            width,
-            height,
-            grid_size,
-        });
-    }
+    let edges_x = grid.edges_x(width);
+    let edges_y = grid.edges_y(height);
+    let blocks_w = (edges_x.len() - 1) as u32;
+    let blocks_h = (edges_y.len() - 1) as u32;
 
     if mode == DownscaleMode::Snap {
         info!(
@@ -93,13 +91,12 @@ pub fn majority_vote_downscale(
             height,
             blocks_w,
             blocks_h,
-            grid_size,
-            phase_x,
-            phase_y,
+            pitch_x = grid.pitch_x,
+            pitch_y = grid.pitch_y,
             mode = %mode,
             "Snapping pixels to grid (preserving resolution)"
         );
-        state.image = snap_blocks(image, grid_size, phase_x, phase_y, blocks_w, blocks_h);
+        state.image = snap_blocks(image, &edges_x, &edges_y);
         return Ok(());
     }
 
@@ -108,9 +105,8 @@ pub fn majority_vote_downscale(
         from_h = height,
         to_w = blocks_w,
         to_h = blocks_h,
-        grid_size,
-        phase_x,
-        phase_y,
+        pitch_x = grid.pitch_x,
+        pitch_y = grid.pitch_y,
         mode = %mode,
         "Downscaling to logical pixels"
     );
@@ -119,19 +115,17 @@ pub fn majority_vote_downscale(
 
     for oy in 0..blocks_h {
         for ox in 0..blocks_w {
-            let block_x = phase_x + ox * grid_size;
-            let block_y = phase_y + oy * grid_size;
+            let span = Span {
+                x0: edges_x[ox as usize],
+                x1: edges_x[ox as usize + 1],
+                y0: edges_y[oy as usize],
+                y1: edges_y[oy as usize + 1],
+            };
 
             let color = match mode {
-                DownscaleMode::CenterWeighted => {
-                    block_center_weighted(image, block_x, block_y, grid_size)
-                }
-                DownscaleMode::MajorityVote => {
-                    block_mode_color(image, block_x, block_y, grid_size)
-                }
-                DownscaleMode::CenterPixel => {
-                    block_center_pixel(image, block_x, block_y, grid_size)
-                }
+                DownscaleMode::CenterWeighted => block_center_weighted(image, span),
+                DownscaleMode::MajorityVote => block_mode_color(image, span),
+                DownscaleMode::CenterPixel => block_center_pixel(image, span),
                 DownscaleMode::Snap => unreachable!(),
             };
             output.put_pixel(ox, oy, color);
@@ -142,51 +136,44 @@ pub fn majority_vote_downscale(
     Ok(())
 }
 
+/// Quadratic center-falloff weight for a pixel at `(x, y)` within a span.
+fn center_weight(span: Span, x: u32, y: u32) -> f32 {
+    let cx = (span.x0 + span.x1) as f32 / 2.0;
+    let cy = (span.y0 + span.y1) as f32 / 2.0;
+    let half_w = (span.x1 - span.x0) as f32 / 2.0;
+    let half_h = (span.y1 - span.y0) as f32 / 2.0;
+    let max_dist = (half_w * half_w + half_h * half_h).sqrt().max(f32::EPSILON);
+    let dist = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+    (1.0 - (dist / max_dist).clamp(0.0, 1.0)).powi(2)
+}
+
 /// Snap mode: enforce a clean grid at original resolution.
 ///
-/// For each NxN block, find the dominant color (center-weighted majority vote)
+/// For each block, find the dominant color (center-weighted majority vote)
 /// and paint every pixel in that block that single color. This produces a
 /// perfectly grid-aligned image with no mixels or stray pixels.
 ///
 /// Dithering between blocks is naturally preserved — adjacent blocks can have
 /// different dominant colors, so checkerboard/gradient patterns across blocks
 /// remain intact.
-fn snap_blocks(
-    image: &RgbaImage,
-    grid_size: u32,
-    phase_x: u32,
-    phase_y: u32,
-    blocks_w: u32,
-    blocks_h: u32,
-) -> RgbaImage {
-    let width = image.width();
-    let height = image.height();
+fn snap_blocks(image: &RgbaImage, edges_x: &[u32], edges_y: &[u32]) -> RgbaImage {
     let mut output = image.clone();
 
-    let center = grid_size as f32 / 2.0;
-    let max_dist = center * std::f32::consts::SQRT_2;
-
-    for by in 0..blocks_h {
-        for bx in 0..blocks_w {
-            let block_x = phase_x + bx * grid_size;
-            let block_y = phase_y + by * grid_size;
+    for wy in edges_y.windows(2) {
+        for wx in edges_x.windows(2) {
+            let span = Span {
+                x0: wx[0],
+                x1: wx[1],
+                y0: wy[0],
+                y1: wy[1],
+            };
 
             // Find dominant color with center-weighted voting
             let mut weighted_freq: Vec<([u8; 4], f32)> = Vec::new();
-
-            for dy in 0..grid_size {
-                for dx in 0..grid_size {
-                    let px = block_x + dx;
-                    let py = block_y + dy;
-                    if px >= width || py >= height {
-                        continue;
-                    }
+            for py in span.y0..span.y1 {
+                for px in span.x0..span.x1 {
                     let pixel = image.get_pixel(px, py).0;
-                    let dist = ((dx as f32 - center + 0.5).powi(2)
-                        + (dy as f32 - center + 0.5).powi(2))
-                    .sqrt();
-                    let weight = (1.0 - (dist / max_dist).clamp(0.0, 1.0)).powi(2);
-
+                    let weight = center_weight(span, px, py);
                     if let Some(entry) = weighted_freq.iter_mut().find(|(c, _)| *c == pixel) {
                         entry.1 += weight;
                     } else {
@@ -195,22 +182,14 @@ fn snap_blocks(
                 }
             }
 
-            let dominant = match weighted_freq
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-            {
+            let dominant = match weighted_freq.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
                 Some(entry) => entry.0,
                 None => continue,
             };
 
             // Paint every pixel in the block with the dominant color
-            for dy in 0..grid_size {
-                for dx in 0..grid_size {
-                    let px = block_x + dx;
-                    let py = block_y + dy;
-                    if px >= width || py >= height {
-                        continue;
-                    }
+            for py in span.y0..span.y1 {
+                for px in span.x0..span.x1 {
                     let alpha = image.get_pixel(px, py)[3];
                     output.put_pixel(px, py, Rgba([dominant[0], dominant[1], dominant[2], alpha]));
                 }
@@ -226,34 +205,13 @@ fn snap_blocks(
 /// Each pixel in the block votes for its color, but pixels closer to the
 /// center get higher weight. This preserves the AI's intended color
 /// (typically cleanest at center) while being robust against edge noise.
-fn block_center_weighted(
-    image: &RgbaImage,
-    block_x: u32,
-    block_y: u32,
-    grid_size: u32,
-) -> Rgba<u8> {
-    let img_w = image.width();
-    let img_h = image.height();
-    let center = grid_size as f32 / 2.0;
-    let max_dist = center * std::f32::consts::SQRT_2;
-
+fn block_center_weighted(image: &RgbaImage, span: Span) -> Rgba<u8> {
     let mut weighted_freq: HashMap<[u8; 4], f32> = HashMap::new();
 
-    for dy in 0..grid_size {
-        for dx in 0..grid_size {
-            let px = block_x + dx;
-            let py = block_y + dy;
-            if px < img_w && py < img_h {
-                let pixel = image.get_pixel(px, py).0;
-                // Weight = 1.0 at center, quadratic falloff toward edges.
-                // Quadratic ensures center pixels strongly dominate over
-                // noisy edge pixels, which is critical for AI-generated art.
-                let dist = ((dx as f32 - center + 0.5).powi(2)
-                    + (dy as f32 - center + 0.5).powi(2))
-                .sqrt();
-                let weight = (1.0 - (dist / max_dist).clamp(0.0, 1.0)).powi(2);
-                *weighted_freq.entry(pixel).or_insert(0.0) += weight;
-            }
+    for py in span.y0..span.y1 {
+        for px in span.x0..span.x1 {
+            let pixel = image.get_pixel(px, py).0;
+            *weighted_freq.entry(pixel).or_insert(0.0) += center_weight(span, px, py);
         }
     }
 
@@ -261,7 +219,6 @@ fn block_center_weighted(
         return Rgba([0, 0, 0, 0]);
     }
 
-    // Pick the color with highest weighted vote
     weighted_freq
         .into_iter()
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -270,14 +227,9 @@ fn block_center_weighted(
 }
 
 /// Pick the center pixel of the block directly.
-fn block_center_pixel(
-    image: &RgbaImage,
-    block_x: u32,
-    block_y: u32,
-    grid_size: u32,
-) -> Rgba<u8> {
-    let cx = block_x + grid_size / 2;
-    let cy = block_y + grid_size / 2;
+fn block_center_pixel(image: &RgbaImage, span: Span) -> Rgba<u8> {
+    let cx = (span.x0 + span.x1) / 2;
+    let cy = (span.y0 + span.y1) / 2;
     if cx < image.width() && cy < image.height() {
         *image.get_pixel(cx, cy)
     } else {
@@ -286,25 +238,12 @@ fn block_center_pixel(
 }
 
 /// Find the most common color in a block, with center-proximity tie-breaking.
-fn block_mode_color(
-    image: &RgbaImage,
-    block_x: u32,
-    block_y: u32,
-    grid_size: u32,
-) -> Rgba<u8> {
+fn block_mode_color(image: &RgbaImage, span: Span) -> Rgba<u8> {
     let mut freq: HashMap<[u8; 4], u32> = HashMap::new();
-    let img_w = image.width();
-    let img_h = image.height();
-    let half = grid_size / 2;
 
-    for dy in 0..grid_size {
-        for dx in 0..grid_size {
-            let px = block_x + dx;
-            let py = block_y + dy;
-            if px < img_w && py < img_h {
-                let pixel = image.get_pixel(px, py);
-                *freq.entry(pixel.0).or_insert(0) += 1;
-            }
+    for py in span.y0..span.y1 {
+        for px in span.x0..span.x1 {
+            *freq.entry(image.get_pixel(px, py).0).or_insert(0) += 1;
         }
     }
 
@@ -326,9 +265,9 @@ fn block_mode_color(
     }
 
     // Tie-break: prefer the color of the pixel closest to block center
-    let center_x = block_x + half;
-    let center_y = block_y + half;
-    if center_x < img_w && center_y < img_h {
+    let center_x = (span.x0 + span.x1) / 2;
+    let center_y = (span.y0 + span.y1) / 2;
+    if center_x < image.width() && center_y < image.height() {
         let center_pixel = image.get_pixel(center_x, center_y).0;
         if tied.contains(&center_pixel) {
             return Rgba(center_pixel);
@@ -342,7 +281,13 @@ fn block_mode_color(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::PipelineState;
+    use crate::pipeline::{Grid, PipelineState};
+
+    fn state_with_grid(img: RgbaImage, size: u32, phase: (u32, u32)) -> PipelineState {
+        let mut state = PipelineState::new(img);
+        state.grid = Some(Grid::from_integer(size, phase));
+        state
+    }
 
     #[test]
     fn test_majority_vote_uniform_blocks() {
@@ -374,10 +319,7 @@ mod tests {
             }
         }
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::MajorityVote).unwrap();
 
         assert_eq!(state.image.width(), 2);
@@ -404,10 +346,7 @@ mod tests {
         img.put_pixel(0, 1, blue);
         img.put_pixel(3, 3, blue);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::MajorityVote).unwrap();
 
         assert_eq!(state.image.width(), 1);
@@ -417,8 +356,10 @@ mod tests {
     }
 
     #[test]
-    fn test_majority_vote_with_phase() {
-        // 9x9 image: 1px border of gray, then 2x2 grid of 4x4 colored blocks
+    fn test_majority_vote_with_phase_keeps_margins_as_partial_blocks() {
+        // 9x9 image: 1px border of gray, then 2x2 grid of 4x4 colored blocks.
+        // With phase (1,1), the margins are partial blocks now, so the
+        // logical output is 3x3 with a gray frame — nothing is dropped.
         let mut img = RgbaImage::new(9, 9);
         let gray = Rgba([128, 128, 128, 255]);
         let red = Rgba([255, 0, 0, 255]);
@@ -450,18 +391,20 @@ mod tests {
             }
         }
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((1, 1));
-
+        let mut state = state_with_grid(img, 4, (1, 1));
         majority_vote_downscale(&mut state, DownscaleMode::MajorityVote).unwrap();
 
-        assert_eq!(state.image.width(), 2);
-        assert_eq!(state.image.height(), 2);
-        assert_eq!(*state.image.get_pixel(0, 0), red);
-        assert_eq!(*state.image.get_pixel(1, 0), green);
-        assert_eq!(*state.image.get_pixel(0, 1), blue);
-        assert_eq!(*state.image.get_pixel(1, 1), yellow);
+        assert_eq!(state.image.width(), 3);
+        assert_eq!(state.image.height(), 3);
+        // Margin blocks are gray
+        assert_eq!(*state.image.get_pixel(0, 0), gray);
+        assert_eq!(*state.image.get_pixel(1, 0), gray);
+        assert_eq!(*state.image.get_pixel(0, 1), gray);
+        // Content blocks are intact
+        assert_eq!(*state.image.get_pixel(1, 1), red);
+        assert_eq!(*state.image.get_pixel(2, 1), green);
+        assert_eq!(*state.image.get_pixel(1, 2), blue);
+        assert_eq!(*state.image.get_pixel(2, 2), yellow);
     }
 
     #[test]
@@ -481,10 +424,7 @@ mod tests {
         img.put_pixel(1, 2, red);
         img.put_pixel(2, 2, red);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         // Center-weighted should prefer red (center pixels have higher weight)
         majority_vote_downscale(&mut state, DownscaleMode::CenterWeighted).unwrap();
         assert_eq!(*state.image.get_pixel(0, 0), red);
@@ -502,10 +442,7 @@ mod tests {
         }
         img.put_pixel(2, 2, red);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::CenterPixel).unwrap();
         assert_eq!(*state.image.get_pixel(0, 0), red);
     }
@@ -520,10 +457,7 @@ mod tests {
         img.put_pixel(0, 0, noise);
         img.put_pixel(3, 3, noise);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::Snap).unwrap();
 
         assert_eq!(state.image.width(), 4);
@@ -556,10 +490,7 @@ mod tests {
         img.put_pixel(3, 1, noise);
         img.put_pixel(4, 1, noise);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::Snap).unwrap();
 
         // Both colors should survive (in different blocks)
@@ -579,13 +510,56 @@ mod tests {
         let red = Rgba([255, 0, 0, 255]);
         let img = RgbaImage::from_pixel(8, 8, red);
 
-        let mut state = PipelineState::new(img);
-        state.grid_size = Some(4);
-        state.grid_phase = Some((0, 0));
-
+        let mut state = state_with_grid(img, 4, (0, 0));
         majority_vote_downscale(&mut state, DownscaleMode::Snap).unwrap();
 
         assert_eq!(state.image.width(), 8);
         assert_eq!(state.image.height(), 8);
+    }
+
+    #[test]
+    fn test_snap_processes_margins() {
+        // 10x4 image, pitch 4, phase 1: margin column [0,1) plus trailing
+        // remainder [9,10) must both be snapped, not left raw.
+        let red = Rgba([255, 0, 0, 255]);
+        let noise = Rgba([10, 20, 30, 255]);
+        let mut img = RgbaImage::from_pixel(10, 4, red);
+        // Noise in the margin and remainder columns
+        img.put_pixel(0, 1, noise);
+        img.put_pixel(9, 2, noise);
+        // Make margins majority-red so the vote resolves to red
+        // (single-pixel-wide spans: the noise pixel is outvoted by red above/below)
+
+        let mut state = state_with_grid(img, 4, (1, 0));
+        majority_vote_downscale(&mut state, DownscaleMode::Snap).unwrap();
+
+        // Margin and remainder pixels were re-voted (now uniform red)
+        assert_eq!(*state.image.get_pixel(0, 1), red);
+        assert_eq!(*state.image.get_pixel(9, 2), red);
+    }
+
+    #[test]
+    fn test_fractional_pitch_snap() {
+        // 32px wide, 3 logical cells at pitch 10.667: blocks are 11/10/11 px.
+        let red = Rgba([255, 0, 0, 255]);
+        let blue = Rgba([0, 0, 255, 255]);
+        let mut img = RgbaImage::new(32, 4);
+        for y in 0..4 {
+            for x in 0..32 {
+                // Alternate colors per fractional block
+                let block = ((x as f32) / (32.0 / 3.0)) as u32;
+                img.put_pixel(x, y, if block % 2 == 0 { red } else { blue });
+            }
+        }
+
+        let mut state = PipelineState::new(img);
+        state.grid = Some(Grid::new(32.0 / 3.0, 4.0, 0.0, 0.0));
+        majority_vote_downscale(&mut state, DownscaleMode::Snap).unwrap();
+
+        // Resolution preserved, blocks uniform
+        assert_eq!(state.image.width(), 32);
+        assert_eq!(*state.image.get_pixel(0, 0), red);
+        assert_eq!(*state.image.get_pixel(15, 0), blue);
+        assert_eq!(*state.image.get_pixel(31, 0), red);
     }
 }

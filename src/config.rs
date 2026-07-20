@@ -23,7 +23,7 @@ pub struct ConfigFile {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct GridConfig {
-    pub size: Option<u32>,
+    pub size: Option<f32>,
     pub phase_x: Option<u32>,
     pub phase_y: Option<u32>,
     pub max_candidate: Option<u32>,

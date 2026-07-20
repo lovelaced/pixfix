@@ -251,9 +251,9 @@ impl App {
         let id = self.settings[self.settings_selected];
         match id {
             SettingId::GridSize => {
-                const SIZES: &[Option<u32>] = &[
-                    None, Some(2), Some(3), Some(4), Some(5), Some(6),
-                    Some(7), Some(8), Some(10), Some(12), Some(16), Some(24), Some(32),
+                const SIZES: &[Option<f32>] = &[
+                    None, Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0),
+                    Some(7.0), Some(8.0), Some(10.0), Some(12.0), Some(16.0), Some(24.0), Some(32.0),
                 ];
                 let current = SIZES.iter().position(|s| *s == self.config.grid.override_size).unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(SIZES.len() as i32) as usize;

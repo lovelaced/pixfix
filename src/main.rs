@@ -94,18 +94,36 @@ fn run_process(args: ProcessArgs, config_file: &ConfigFile) -> Result<()> {
     let state = run_pipeline(image, &config).context("Pipeline execution failed")?;
 
     // Report results
-    if let Some(grid_size) = state.grid_size {
-        let phase = state.grid_phase.unwrap_or((0, 0));
+    if let Some(grid) = state.grid {
+        let (phase_x, phase_y) = grid.display_phase();
         let confidence = state
             .diagnostics
             .grid_confidence
             .map(|c| format!("{:.0}%", c * 100.0))
             .unwrap_or_else(|| "N/A".to_string());
-        let logical_w = state.original_width / grid_size;
-        let logical_h = state.original_height / grid_size;
+        let (logical_w, logical_h) = grid.logical_size(state.original_width, state.original_height);
+        let pitch = |p: f32| {
+            if p.fract() == 0.0 {
+                format!("{}", p as u32)
+            } else {
+                format!("{:.3}", p)
+            }
+        };
         eprintln!(
             "Grid: {}x{} pixels, phase: ({}, {}), confidence: {}, logical: {}x{}",
-            grid_size, grid_size, phase.0, phase.1, confidence, logical_w, logical_h
+            pitch(grid.pitch_x),
+            pitch(grid.pitch_y),
+            pitch(phase_x),
+            pitch(phase_y),
+            confidence,
+            logical_w,
+            logical_h
+        );
+    } else if let Some(guess) = state.diagnostics.grid_best_guess {
+        eprintln!(
+            "Grid detection low confidence (best guess: {:.3}px, {:.0}%) — pass --grid-size to force",
+            guess.pitch_x,
+            state.diagnostics.grid_confidence.unwrap_or(0.0) * 100.0
         );
     }
 

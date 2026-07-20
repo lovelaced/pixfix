@@ -1,6 +1,7 @@
 pub mod aa_removal;
 pub mod background;
 pub mod downscale;
+pub mod grid;
 pub mod grid_detect;
 pub mod options;
 pub mod quantize;
@@ -12,16 +13,21 @@ use tracing::info;
 pub use aa_removal::AaRemovalConfig;
 pub use background::{BackgroundConfig, detect_border_color, is_bg_pixel};
 pub use downscale::DownscaleMode;
+pub use grid::Grid;
 pub use options::{resolve_pipeline_config, PaletteSource, PipelineOptions};
 pub use quantize::QuantizeConfig;
 
 /// Configuration for the grid detection stage.
 #[derive(Debug, Clone)]
 pub struct GridDetectConfig {
-    /// If set, skip auto-detection and use this grid size.
-    pub override_size: Option<u32>,
+    /// If set, skip auto-detection and use this grid size (may be fractional,
+    /// e.g. 10.667 for a 48-cell sprite rendered at 512px).
+    pub override_size: Option<f32>,
     /// If set, skip auto-detection and use this grid phase offset.
     pub override_phase: Option<(u32, u32)>,
+    /// Full programmatic grid override (used per-tile by sprite sheets);
+    /// takes priority over `override_size`/`override_phase`.
+    pub override_grid: Option<Grid>,
     /// Maximum candidate grid size to test (default: 32).
     pub max_candidate: u32,
     /// Whether to skip grid detection entirely.
@@ -33,6 +39,7 @@ impl Default for GridDetectConfig {
         Self {
             override_size: None,
             override_phase: None,
+            override_grid: None,
             max_candidate: 32,
             skip: false,
         }
@@ -58,8 +65,11 @@ pub struct PipelineConfig {
 pub struct PipelineDiagnostics {
     /// Grid detection confidence (0.0 = no confidence, 1.0 = perfect grid).
     pub grid_confidence: Option<f32>,
-    /// Edge alignment scores for each candidate grid size (for debugging).
-    pub grid_variance_scores: Vec<(u32, f32)>,
+    /// Edge alignment score per candidate pitch (for debugging/UI).
+    pub grid_scores: Vec<(f32, f32)>,
+    /// Best grid guess, populated even when confidence fell below the floor
+    /// and the pipeline declined to snap.
+    pub grid_best_guess: Option<Grid>,
 }
 
 /// State carried through the pipeline stages.
@@ -69,10 +79,8 @@ pub struct PipelineState {
     /// Original input dimensions (for preserving size).
     pub original_width: u32,
     pub original_height: u32,
-    /// Detected (or overridden) grid size.
-    pub grid_size: Option<u32>,
-    /// Detected (or overridden) grid phase offset (x, y).
-    pub grid_phase: Option<(u32, u32)>,
+    /// Detected (or overridden) pixel grid.
+    pub grid: Option<Grid>,
     /// Diagnostic info for reporting / TUI display.
     pub diagnostics: PipelineDiagnostics,
 }
@@ -85,8 +93,7 @@ impl PipelineState {
             image,
             original_width: w,
             original_height: h,
-            grid_size: None,
-            grid_phase: None,
+            grid: None,
             diagnostics: PipelineDiagnostics::default(),
         }
     }
@@ -100,9 +107,9 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
     // skipped — --no-grid-detect --grid-size N must still snap to the grid.
     if !config.grid.skip {
         grid_detect::detect_grid(&mut state, &config.grid)?;
-    } else if let Some(size) = config.grid.override_size {
-        state.grid_size = Some(size);
-        state.grid_phase = Some(config.grid.override_phase.unwrap_or((0, 0)));
+    } else if let Some(grid) = grid_detect::override_grid(&config.grid) {
+        grid.validate(state.image.width(), state.image.height())?;
+        state.grid = Some(grid);
     }
 
     // Stage 2: Anti-aliasing removal (before downscale for best results)
@@ -110,12 +117,10 @@ pub fn run_pipeline(image: RgbaImage, config: &PipelineConfig) -> Result<Pipelin
         aa_removal::remove_aa(&mut state, &config.aa)?;
     }
 
-    // Stage 3: Grid normalization (only if we have a grid size > 1)
+    // Stage 3: Grid normalization
     let used_snap_mode = config.downscale_mode == DownscaleMode::Snap;
-    if let Some(grid_size) = state.grid_size {
-        if grid_size > 1 {
-            downscale::majority_vote_downscale(&mut state, config.downscale_mode)?;
-        }
+    if state.grid.is_some() {
+        downscale::majority_vote_downscale(&mut state, config.downscale_mode)?;
     }
 
     // Stage 4: Color quantization (at logical pixel resolution — fast)
