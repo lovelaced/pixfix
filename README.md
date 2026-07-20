@@ -241,10 +241,16 @@ Output defaults to `<input>_normalized.png`.
 
 | Flag | Description |
 |------|-------------|
-| `--grid-size <N>` | Override auto-detected grid size |
-| `--grid-phase <X,Y>` | Override grid phase offset |
+| `--grid-size <N>` | Override auto-detected grid size (fractional values like `10.667` work) |
+| `--grid-phase <X,Y>` | Override grid phase offset (requires `--grid-size`) |
 | `--no-grid-detect` | Skip grid detection (requires `--grid-size`) |
-| `--max-grid-candidate <N>` | Max grid size to test (default: 32) |
+| `--max-grid-candidate <N>` | Max pitch to test (default: scales with image size) |
+
+Detection handles fractional pitch — AI upscales often render, say, 48 cells
+across 512px (10.667px per cell), and the comb search finds that directly.
+When confidence is too low to trust, the pipeline reports its best guess and
+leaves the image unsnapped instead of inventing a grid; pass `--grid-size`
+to force one.
 
 **Downscale**
 
@@ -264,6 +270,18 @@ Output defaults to `<input>_normalized.png`.
 | `--lospec <SLUG>` | Fetch palette from [Lospec](https://lospec.com) by slug |
 | `--colors <N>` | Auto-extract N colors via k-means |
 | `--no-quantize` | Skip quantization |
+| `--seed <N>` | RNG seed — same input and seed always produce identical bytes |
+| `--flatten-dither` | Turn off dither preservation (detected dither pairs are normally pinned so quantization can't flatten them) |
+
+The palette source flags are mutually exclusive. Extracted palettes use each
+cluster's most representative real color, never invented averages.
+
+**Anti-aliasing**
+
+| Flag | Description |
+|------|-------------|
+| `--aa-threshold <0-1>` | Enable AA removal; higher = more aggressive (off by default) |
+| `--aa-passes <N>` | Max removal passes for wide AA ramps (default: 3) |
 
 **Background**
 
@@ -279,12 +297,28 @@ Output defaults to `<input>_normalized.png`.
 
 | Flag | Description |
 |------|-------------|
-| `--target-width <N>` | Output width |
-| `--target-height <N>` | Output height |
-| `--aa-threshold <0-1>` | Enable AA removal (off by default) |
-| `--overwrite` | Overwrite existing output |
+| `--target-width <N>` / `--target-height <N>` | Explicit output size |
+| `--logical-size` | Reduced modes: emit the true logical resolution instead of the default crisp integer re-upscale |
+| `--keep-alpha` | Preserve per-pixel alpha instead of binarizing blocks to opaque/transparent |
+| `--output-format <png\|webp\|bmp>` | Output encoding; also sets the derived extension (default: png) |
+| `--overwrite` / `--no-overwrite` | Overwrite policy (no-clobber by default) |
+
+Derived output names always get the output format's extension — a `.jpg`
+input produces `_normalized.png`. Pass `-` as input to read from stdin, or as
+output to write PNG to stdout for piping.
 
 </details>
+
+### `analyze` — Inspect without writing
+
+```bash
+normalize-pixelart analyze input.png --json
+```
+
+Runs grid detection, background detection, and color counting with zero
+writes — pitch, phase, confidence, logical size, unique colors, detected
+background. Add `--sheet` to preview the auto-split sprite count. Ideal for
+scripts and agents that want to look before they process.
 
 ### `batch` — Process multiple images
 
@@ -292,7 +326,18 @@ Output defaults to `<input>_normalized.png`.
 normalize-pixelart batch [OPTIONS] <INPUT> <OUTPUT_DIR>
 ```
 
-`INPUT` can be a directory or glob pattern. All `process` flags available.
+`INPUT` can be a directory or glob pattern (extensions match
+case-insensitively). Pipeline flags from `process` apply; `--target-width`/
+`--target-height` are per-image and not available in batch.
+
+| Flag | Description |
+|------|-------------|
+| `--suffix <S>` | Output name suffix (default: `_normalized`; `''` for none) |
+| `--preserve-dirs` | Recreate the input directory structure (recursive globs that would collide are rejected otherwise) |
+| `--output-format <F>` | Output encoding for every file |
+
+One bad file never aborts the run; every file's outcome is itemized, and a
+partial failure exits with code 6.
 
 ### `sheet` — Sprite sheet processing
 
@@ -326,7 +371,9 @@ normalize-pixelart sheet [OPTIONS] <INPUT> [OUTPUT]
 normalize-pixelart tui [INPUT]
 ```
 
-Terminal UI with live image preview (Sixel/halfblock). Requires the `tui` feature (default).
+Terminal UI with live image preview (Sixel/halfblock). Requires building with
+the `tui` feature (`cargo install --features tui`); it is not in the default
+feature set.
 
 ### `palette` — Palette utilities
 
@@ -336,11 +383,43 @@ normalize-pixelart palette fetch endesga-32            # Download from Lospec
 normalize-pixelart palette extract input.png -o p.hex  # Extract from image
 ```
 
+Fetched palettes are cached in the platform cache directory; `--refresh`
+bypasses the cache.
+
+---
+
+## Scripting and agents
+
+Every command takes a global `--json` flag that emits exactly one JSON
+document on stdout (stable schema, fields always present); logs and progress
+stay on stderr, as NDJSON events in JSON mode. `--quiet` silences everything
+except errors. Results are deterministic: the same input and `--seed`
+produce identical bytes.
+
+```bash
+normalize-pixelart analyze sprite.png --json | jq .grid.pitch_x
+normalize-pixelart process sprite.png out.png --json | jq .colors_after
+```
+
+Exit codes:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success |
+| 2 | Usage or config error |
+| 3 | Input could not be read |
+| 4 | Processing failed |
+| 5 | Output already exists (pass `--overwrite`) |
+| 6 | Batch finished with some files failed |
+
 ---
 
 ## Config File
 
-Save settings in `.normalize-pixelart.toml` — CLI arguments override config values.
+Save settings in `.normalize-pixelart.toml` — CLI arguments override config
+values, which override the built-in defaults. An explicit `--config` path
+that doesn't exist is an error; `--no-config` ignores config files entirely
+(useful for scripted runs in arbitrary directories).
 
 <details>
 <summary><strong>Example config</strong></summary>
