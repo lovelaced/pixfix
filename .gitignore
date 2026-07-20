@@ -28,3 +28,6 @@ test_images/
 
 # Built frontend bundle (bun build output; CI and tauri hooks rebuild it)
 desktop/ui/app.js
+
+# Real-image regression corpus is tracked despite the global image ignore
+!tests/corpus/*.png
