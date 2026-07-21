@@ -1221,10 +1221,19 @@ function renderDiagnostics(): void {
 // Image loading and processing
 // ---------------------------------------------------------------------------
 
+// Raw IPC responses resolve to an ArrayBuffer over the custom-protocol
+// transport, but the postMessage fallback (used when the custom protocol is
+// unavailable) delivers the same bytes as a plain JSON number array. Blob
+// would silently stringify an array, so normalize before constructing one.
+function ipcBytes(buf: ArrayBuffer | Uint8Array | number[]): Uint8Array {
+  if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+  if (buf instanceof Uint8Array) return buf;
+  return new Uint8Array(buf);
+}
+
 async function loadImageBlob(which: string): Promise<string> {
-  // get_image returns raw IPC bytes, which invoke resolves to an ArrayBuffer
-  const buf = await invoke<ArrayBuffer>('get_image', { which });
-  const blob = new Blob([buf], { type: 'image/png' });
+  const buf = await invoke<ArrayBuffer | number[]>('get_image', { which });
+  const blob = new Blob([ipcBytes(buf)], { type: 'image/png' });
   return URL.createObjectURL(blob);
 }
 
@@ -1918,13 +1927,13 @@ async function gifPreviewAction(): Promise<void> {
   renderSheet();
   setStatus('Generating GIF preview...', 'processing');
   try {
-    // sheet_generate_gif returns raw IPC bytes (an ArrayBuffer)
-    const buf = await invoke<ArrayBuffer>('sheet_generate_gif', {
+    // sheet_generate_gif returns raw IPC bytes
+    const buf = await invoke<ArrayBuffer | number[]>('sheet_generate_gif', {
       mode: state.gifMode,
       row: state.gifMode === 'row' ? state.gifRow : null,
       fps: state.gifFps,
     });
-    state.gifPreviewUrl = URL.createObjectURL(new Blob([buf], { type: 'image/gif' }));
+    state.gifPreviewUrl = URL.createObjectURL(new Blob([ipcBytes(buf)], { type: 'image/gif' }));
     setStatus('GIF preview generated', 'success');
   } catch (e) {
     setStatus('GIF error: ' + e, 'error');
