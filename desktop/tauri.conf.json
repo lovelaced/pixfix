@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicegui-org/nicegui/refs/heads/main/.github/schema/tauri-conf.schema.json",
   "productName": "pixfix",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.pixfix.app",
   "build": {
     "frontendDist": "./ui",
