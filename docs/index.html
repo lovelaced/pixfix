@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pixfix — clean pixel art, one grid at a time</title>
+  <meta name="description" content="Normalize AI-generated pixel art into clean, grid-aligned game assets. Fractional grid detection, dither-preserving quantization, background removal, chroma keying.">
+  <link rel="stylesheet" href="style.css">
+  <noscript><style>.section, .stage, .example { opacity: 1; transform: none; } .cell.on { animation: none; opacity: 1; filter: none; transform: none; } .demo-body { display: none; } .demo-fallback { display: block; }</style></noscript>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='1' y='1' width='6' height='6' fill='%23cba6f7'/><rect x='9' y='1' width='6' height='6' fill='%23f38ba8'/><rect x='1' y='9' width='6' height='6' fill='%2389b4fa'/><rect x='9' y='9' width='6' height='6' fill='%23a6e3a1'/></svg>">
+</head>
+<body>
+
+<nav class="nav" id="nav">
+  <a class="nav-brand" href="#top">pixfix</a>
+  <div class="nav-links">
+    <a href="#pipeline">pipeline</a>
+    <a href="#quickstart">quick start</a>
+    <a href="#demo">try it</a>
+    <a href="#reference">reference</a>
+    <a href="#agents">agents</a>
+    <a href="#app">desktop</a>
+    <a class="nav-gh" href="https://github.com/lovelaced/pixfix">github</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="hero-grid-wrap" aria-hidden="true">
+    <div class="hero-grid" id="heroGrid"></div>
+    <div class="hero-caption"><span class="dim">jittered ai output</span> → <span class="accent">grid-aligned asset</span></div>
+  </div>
+  <h1>pixfix</h1>
+  <p class="tagline">
+    AI image generators make beautiful pixel art that isn't actually pixel art —
+    the "pixels" are misaligned, noisy, and rendered at fractional sizes like
+    10.667px. This tool detects the real grid and rebuilds the image into a
+    clean, game-ready asset.
+  </p>
+  <div class="hero-install">
+    <code class="install-line"><span class="prompt">$</span> cargo install pixfix</code>
+    <code class="install-line"><span class="prompt">$</span> pixfix process sprite.png</code>
+  </div>
+</header>
+
+<main>
+
+<section class="section" id="pipeline">
+  <h2><span class="h-mark">##</span> The pipeline</h2>
+  <p>
+    Every image runs through the same stages. Each one is skippable and
+    configurable, and everything the pipeline learns is reported back to you.
+  </p>
+  <ol class="stages">
+    <li class="stage">
+      <h3>Grid detection</h3>
+      <p>The image is reduced to gradient profiles and scanned with a fractional
+      comb — pitch doesn't have to be an integer, so a 48-cell sprite rendered
+      at 512px detects as exactly 10.667px per cell. When confidence is too low
+      to trust, the pipeline says so and leaves your image unsnapped instead of
+      inventing a grid.</p>
+    </li>
+    <li class="stage">
+      <h3>Anti-aliasing removal <span class="opt">opt-in</span></h3>
+      <p>Pixels that sit on the interpolation line between their two dominant
+      neighbors snap to the closer one, over multiple passes for wide AA ramps.
+      A guard protects checkerboard dithering from being eaten.</p>
+    </li>
+    <li class="stage">
+      <h3>Background &amp; chroma masking</h3>
+      <p>Border colors are clustered in OKLAB (gradients and vignettes work),
+      masks are built at full resolution where fringes are one pixel wide, and
+      chroma keys remove their color everywhere. Nothing is cleared yet — the
+      mask rides along so the next stage can't bake halos into blocks.</p>
+    </li>
+    <li class="stage">
+      <h3>Grid snapping</h3>
+      <p>Each block votes on its color with near-duplicates pooled in OKLAB, and
+      the winner paints its most representative <em>actual</em> color — never an
+      invented average. Alpha binarizes per block for clean game-asset edges.
+      Blocks with contested votes are flagged so you can spot a bad grid fast.</p>
+    </li>
+    <li class="stage">
+      <h3>Dither detection</h3>
+      <p>Checkerboard and row/column alternation between color pairs is detected
+      on the logical grid. Dithering is how pixel art fakes gradients — it looks
+      better kept, so detected pairs get pinned through quantization.</p>
+    </li>
+    <li class="stage">
+      <h3>Quantization</h3>
+      <p>Seeded weighted k-means over unique colors — deterministic, exact, and
+      rare structural colors like 1px outlines can't be dropped. Palettes come
+      from extraction, built-ins, .hex files, or Lospec; matching uses hyAB so
+      dark blues become navy, not black.</p>
+    </li>
+    <li class="stage">
+      <h3>Output</h3>
+      <p>Snap mode keeps the original resolution. Reduced modes emit the true
+      logical size or a crisp integer re-upscale — never a stretch back to
+      dimensions that recreate the misalignment you just removed.</p>
+    </li>
+  </ol>
+</section>
+
+<section class="section" id="quickstart">
+  <h2><span class="h-mark">##</span> Quick start</h2>
+  <div class="example">
+    <p class="example-label">Clean up an AI sprite (grid auto-detected):</p>
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png
+<span class="out">Grid: 10.667x10.667 pixels, phase: (0, 0), confidence: 85%, logical: 48x48</span>
+<span class="out">Saved: sprite_normalized.png</span></code></pre>
+  </div>
+  <div class="example">
+    <p class="example-label">Inspect before you commit to anything:</p>
+    <pre><code><span class="prompt">$</span> pixfix analyze sprite.png --json | jq .grid</code></pre>
+  </div>
+  <div class="example">
+    <p class="example-label">Reduce to true resolution with a 16-color palette and transparent background:</p>
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png out.png \
+    --downscale-mode majority-vote --logical-size --colors 16 --remove-bg</code></pre>
+  </div>
+  <div class="example">
+    <p class="example-label">Key out a green screen (works on interior regions too):</p>
+    <pre><code><span class="prompt">$</span> pixfix process sprite.png out.png --chroma-key 00FF00</code></pre>
+  </div>
+  <div class="example">
+    <p class="example-label">A whole directory in parallel, PICO-8 palette:</p>
+    <pre><code><span class="prompt">$</span> pixfix batch ./sprites out/ --palette pico-8</code></pre>
+  </div>
+</section>
+
+<section class="section" id="demo">
+  <h2><span class="h-mark">##</span> Try it</h2>
+  <p>
+    The same pipeline, compiled to WebAssembly. Everything runs right here in
+    the page — your image is never uploaded anywhere.
+  </p>
+  <div class="demo-body" id="demoBody">
+    <div class="demo-drop" id="demoDrop" tabindex="0" role="button"
+         aria-label="Drop a sprite here, or press Enter to choose a file">
+      <span>drop a sprite here, or click to choose — nothing leaves your browser</span>
+    </div>
+    <input type="file" id="demoFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+    <div class="demo-controls">
+      <label for="demoColors">colors
+        <input type="number" id="demoColors" min="0" max="256" step="1" value="32">
+        <span class="demo-note">0 = off</span>
+      </label>
+      <label for="demoCoarsen">coarsen
+        <select id="demoCoarsen">
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+    </div>
+    <div class="demo-result" id="demoResult" hidden>
+      <figure class="demo-panel">
+        <img id="demoBefore" alt="your original image">
+        <figcaption>original</figcaption>
+      </figure>
+      <figure class="demo-panel">
+        <img id="demoAfter" alt="the normalized result">
+        <figcaption>normalized</figcaption>
+      </figure>
+    </div>
+    <p class="demo-meta" id="demoMeta" hidden></p>
+  </div>
+  <p class="demo-fallback fine" id="demoFallback" hidden>
+    The in-browser demo couldn't start here (it needs WebAssembly and a normal
+    web context). The <a href="#quickstart">CLI</a> does everything it does and more.
+  </p>
+</section>
+
+<section class="section" id="reference">
+  <h2><span class="h-mark">##</span> Commands</h2>
+  <table class="ref">
+    <tr><td><code>process</code></td><td>Normalize a single image, or an animated GIF with one grid and one palette shared across frames. <code>-</code> pipes through stdin/stdout.</td></tr>
+    <tr><td><code>analyze</code></td><td>Grid, background, and color inspection with zero writes.</td></tr>
+    <tr><td><code>batch</code></td><td>Parallel directory/glob processing; collisions detected up front, partial failures itemized.</td></tr>
+    <tr><td><code>sheet</code></td><td>Split, normalize, and reassemble sprite sheets — fixed grid or auto-split.</td></tr>
+    <tr><td><code>palette</code></td><td>List built-ins, extract from an image, fetch from Lospec.</td></tr>
+    <tr><td><code>tui</code></td><td>Interactive terminal editor (build with <code>--features tui</code>).</td></tr>
+  </table>
+
+  <h2 class="mt"><span class="h-mark">##</span> The flags that matter</h2>
+  <table class="ref">
+    <tr><td><code>--grid-size 10.667</code></td><td>Force a pitch, fractional welcome. <code>--grid-phase X,Y</code> for the offset.</td></tr>
+    <tr><td><code>--coarsen 2</code></td><td>Multiply the final pitch (detected or forced) by an integer: detection finds the <em>render quantum</em>, but the intended art resolution is often 2x coarser. Phase preserved; no effect when detection declines.</td></tr>
+    <tr><td><code>--downscale-mode</code></td><td><code>snap</code> (default, keeps resolution) · <code>majority-vote</code> · <code>center-weighted</code> · <code>center-pixel</code></td></tr>
+    <tr><td><code>--logical-size</code></td><td>Reduced modes: emit true logical resolution instead of the crisp integer re-upscale.</td></tr>
+    <tr><td><code>--colors N</code> / <code>--palette</code> / <code>--lospec</code> / <code>--palette-file</code></td><td>Mutually exclusive palette sources.</td></tr>
+    <tr><td><code>--remove-bg</code></td><td>Border-clustered background removal with de-fringing. <code>--bg-color</code>, <code>--bg-tolerance</code>, <code>--no-flood-fill</code> tune it.</td></tr>
+    <tr><td><code>--chroma-key HEX</code></td><td>Green-screen removal, everywhere in the image. Repeatable; <code>--chroma-tolerance</code> tunes the match.</td></tr>
+    <tr><td><code>--keep-alpha</code></td><td>Preserve per-pixel alpha instead of binarizing blocks opaque/transparent.</td></tr>
+    <tr><td><code>--flatten-dither</code></td><td>Turn off dither preservation entirely.</td></tr>
+    <tr><td><code>--aa-threshold 0.5</code></td><td>Enable AA removal; higher is more aggressive. <code>--aa-passes</code> for wide ramps.</td></tr>
+    <tr><td><code>--seed N</code></td><td>Determinism: same input + seed → identical bytes.</td></tr>
+  </table>
+  <p class="fine">Full reference: <code>pixfix help process</code> or the
+  <a href="https://github.com/lovelaced/pixfix#cli-reference">README</a>.
+  Config files (<code>.pixfix.toml</code>) fill in anything the CLI doesn't set.</p>
+</section>
+
+<section class="section" id="agents">
+  <h2><span class="h-mark">##</span> For scripts &amp; agents</h2>
+  <p>
+    The CLI is built to be driven blind. <code>--json</code> puts exactly one
+    machine-readable document on stdout — stable schema, fields always present —
+    and keeps logs on stderr. Exit codes are distinct, outputs are no-clobber by
+    default, and <a href="llms.txt">llms.txt</a> / <a href="llms-full.txt">llms-full.txt</a>
+    carry this whole manual in plain text.
+  </p>
+  <pre class="json-demo"><code><span class="prompt">$</span> pixfix process sprite.png out.png --json
+<span class="j">{</span>
+  <span class="jk">"grid"</span>: { <span class="jk">"pitch_x"</span>: <span class="jv">10.667</span>, <span class="jk">"phase"</span>: [<span class="jv">0.0</span>, <span class="jv">0.0</span>], <span class="jk">"confidence"</span>: <span class="jv">0.85</span>, <span class="jk">"source"</span>: <span class="js">"detected"</span> },
+  <span class="jk">"logical_size"</span>: [<span class="jv">48</span>, <span class="jv">48</span>],
+  <span class="jk">"colors_after"</span>: <span class="jv">16</span>,
+  <span class="jk">"low_confidence_blocks"</span>: <span class="jv">3</span>,
+  <span class="jk">"warnings"</span>: [],
+  <span class="jk">"duration_ms"</span>: <span class="jv">412</span>
+<span class="j">}</span></code></pre>
+  <table class="ref exit-codes">
+    <tr><td class="code-ok">0</td><td>success</td><td class="code-warn">4</td><td>processing failed</td></tr>
+    <tr><td class="code-warn">2</td><td>usage or config error</td><td class="code-warn">5</td><td>output exists (pass <code>--overwrite</code>)</td></tr>
+    <tr><td class="code-warn">3</td><td>input unreadable</td><td class="code-warn">6</td><td>batch partially failed</td></tr>
+  </table>
+</section>
+
+<section class="section" id="app">
+  <h2><span class="h-mark">##</span> pixfix, the desktop app</h2>
+  <p>
+    The same pipeline with live before/after previews: drop an image in, scrub
+    the settings, watch it re-process. Grid scores, contested blocks, and color
+    histograms are right there in the diagnostics pane. Bundles ship for macOS,
+    Linux, and Windows on every release.
+  </p>
+  <p class="fine">
+    Grab it from the <a href="https://github.com/lovelaced/pixfix/releases">releases page</a>.
+  </p>
+</section>
+
+</main>
+
+<footer class="footer">
+  <span>GPL — <a href="https://github.com/lovelaced/pixfix">source</a></span>
+  <span><a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">llms-full.txt</a></span>
+</footer>
+
+<script>
+// ── Hero: pixels snapping to the grid ──────────────────────────────────
+// A tiny sprite whose cells start scattered (the AI mess) and settle onto
+// the grid (the tool's job). Plays once; respects reduced motion.
+(function () {
+  var MAP = [
+    "..PP..PP..",
+    ".PRRPPRRP.",
+    "PRRRRRRRRP",
+    "PRRRRRRRRP",
+    ".PRRRRRRP.",
+    "..PRRRRP..",
+    "...PRRP...",
+    "....PP....",
+  ];
+  var COLORS = { P: "#cba6f7", R: "#f38ba8" };
+  var grid = document.getElementById("heroGrid");
+  if (!grid) return;
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Deterministic pseudo-random scatter so the page always looks the same.
+  var seed = 42;
+  function rand() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+
+  MAP.forEach(function (row, y) {
+    row.split("").forEach(function (ch, x) {
+      var cell = document.createElement("div");
+      cell.className = "cell";
+      if (COLORS[ch]) {
+        cell.classList.add("on");
+        cell.style.background = COLORS[ch];
+        var dx = (rand() - 0.5) * 26;
+        var dy = (rand() - 0.5) * 26;
+        var rot = (rand() - 0.5) * 40;
+        var delay = 0.35 + (x + y) * 0.045 + rand() * 0.12;
+        cell.style.setProperty("--dx", dx.toFixed(1) + "px");
+        cell.style.setProperty("--dy", dy.toFixed(1) + "px");
+        cell.style.setProperty("--rot", rot.toFixed(1) + "deg");
+        cell.style.animationDelay = reduced ? "0s" : delay.toFixed(2) + "s";
+        if (reduced) cell.classList.add("settled");
+      }
+      grid.appendChild(cell);
+    });
+  });
+})();
+
+// ── Scroll reveal ──────────────────────────────────────────────────────
+(function () {
+  var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var targets = document.querySelectorAll(".section, .stage, .example");
+  // Deep links (#demo etc.) jump past the reveal choreography — the
+  // visitor must never land on invisible content.
+  if (reduced || location.hash || !("IntersectionObserver" in window)) {
+    targets.forEach(function (el) { el.classList.add("visible"); });
+    return;
+  }
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) {
+        entry.target.classList.add("visible");
+        io.unobserve(entry.target);
+      }
+    });
+  }, { rootMargin: "0px 0px -8% 0px", threshold: 0.05 });
+  targets.forEach(function (el) { io.observe(el); });
+})();
+
+// ── Try-it demo: the pipeline compiled to wasm ─────────────────────────
+// The module is lazy-loaded on first approach to the drop zone (or eagerly
+// with ?autoload=1, which the smoke test uses). If it can't load — old
+// browser, file://, blocked wasm — the demo body hides and a note appears.
+(function () {
+  var body = document.getElementById("demoBody");
+  var fallback = document.getElementById("demoFallback");
+  if (!body) return;
+  var drop = document.getElementById("demoDrop");
+  var fileInput = document.getElementById("demoFile");
+  var colorsInput = document.getElementById("demoColors");
+  var coarsenInput = document.getElementById("demoCoarsen");
+  var result = document.getElementById("demoResult");
+  var meta = document.getElementById("demoMeta");
+  var before = document.getElementById("demoBefore");
+  var after = document.getElementById("demoAfter");
+
+  var wasmPromise = null;
+  var bytes = null;
+  var fileName = "";
+  var beforeUrl = null;
+  var afterUrl = null;
+
+  function loadWasm() {
+    if (!wasmPromise) {
+      wasmPromise = import("./demo/pkg/pixfix_wasm.js")
+        .then(function (mod) {
+          return mod.default().then(function () {
+            console.log("pixfix wasm demo ready");
+            return mod;
+          });
+        })
+        .catch(function (err) {
+          console.warn("pixfix wasm demo unavailable:", err);
+          body.hidden = true;
+          fallback.hidden = false;
+          throw err;
+        });
+    }
+    return wasmPromise;
+  }
+
+  function setMeta(text) {
+    meta.hidden = !text;
+    meta.textContent = text || "";
+  }
+
+  function fmtPitch(p) {
+    return Math.round(p * 1000) / 1000 + "px";
+  }
+
+  function run() {
+    if (!bytes) return;
+    setMeta("processing " + fileName + "…");
+    loadWasm()
+      .then(function (mod) {
+        // Let the status line paint before the synchronous pipeline call.
+        setTimeout(function () {
+          var colors = Math.max(0, parseInt(colorsInput.value, 10) || 0);
+          var coarsen = parseInt(coarsenInput.value, 10) || 1;
+          var out;
+          try {
+            out = mod.normalize(bytes, colors, coarsen);
+          } catch (err) {
+            setMeta(String(err));
+            return;
+          }
+          if (afterUrl) URL.revokeObjectURL(afterUrl);
+          afterUrl = URL.createObjectURL(new Blob([out.png], { type: "image/png" }));
+          after.src = afterUrl;
+          result.hidden = false;
+          if (out.accepted) {
+            var pitch = fmtPitch(out.pitchX);
+            if (out.pitchY !== out.pitchX) pitch += " x " + fmtPitch(out.pitchY);
+            setMeta(
+              "grid " + pitch +
+              " · confidence " + Math.round(out.confidence * 100) + "%" +
+              " · logical " + out.logicalW + "x" + out.logicalH
+            );
+          } else if (out.guessPitch) {
+            setMeta("low confidence — no grid applied; showing best guess " + fmtPitch(out.guessPitch));
+          } else {
+            setMeta("no grid detected — color and background cleanup still applied");
+          }
+        }, 30);
+      })
+      .catch(function () {});
+  }
+
+  function accept(file) {
+    if (!file) return;
+    fileName = file.name || "image";
+    file.arrayBuffer().then(function (buf) {
+      bytes = new Uint8Array(buf);
+      if (beforeUrl) URL.revokeObjectURL(beforeUrl);
+      beforeUrl = URL.createObjectURL(file);
+      before.src = beforeUrl;
+      run();
+    });
+  }
+
+  // Failure is surfaced via the fallback note; warm-up callers just swallow.
+  function warmWasm() {
+    loadWasm().catch(function () {});
+  }
+
+  // Warm the module as soon as someone shows intent; loadWasm is idempotent.
+  ["pointerenter", "focusin", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, warmWasm, { once: true });
+  });
+
+  drop.addEventListener("click", function () { fileInput.click(); });
+  drop.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+  fileInput.addEventListener("change", function () { accept(fileInput.files[0]); });
+
+  ["dragenter", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, function (e) {
+      e.preventDefault();
+      drop.classList.add("drag");
+    });
+  });
+  ["dragleave", "drop"].forEach(function (type) {
+    drop.addEventListener(type, function (e) {
+      e.preventDefault();
+      drop.classList.remove("drag");
+    });
+  });
+  drop.addEventListener("drop", function (e) {
+    accept(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]);
+  });
+
+  colorsInput.addEventListener("change", run);
+  coarsenInput.addEventListener("change", run);
+
+  if (new URLSearchParams(location.search).get("autoload")) warmWasm();
+})();
+
+// ── Active nav link ────────────────────────────────────────────────────
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll(".nav-links a[href^='#']"));
+  var sections = links
+    .map(function (a) { return document.querySelector(a.getAttribute("href")); })
+    .filter(Boolean);
+  if (!("IntersectionObserver" in window)) return;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) return;
+      links.forEach(function (a) {
+        a.classList.toggle("active", a.getAttribute("href") === "#" + entry.target.id);
+      });
+    });
+  }, { rootMargin: "-30% 0px -60% 0px" });
+  sections.forEach(function (s) { io.observe(s); });
+})();
+</script>
+
+</body>
+</html>

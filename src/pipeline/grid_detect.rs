@@ -1,312 +1,652 @@
-use anyhow::Result;
+//! Grid detection: estimate the pixel grid's pitch (possibly fractional) and
+//! phase from gradient profiles.
+//!
+//! The image is first reduced to two 1-D profiles — for every adjacent pixel
+//! pair, an alpha-aware OKLAB gradient energy is accumulated per column and
+//! per row boundary. Every (pitch, phase) candidate is then scored against
+//! those profiles in O(len/pitch), which makes an exhaustive fractional
+//! search affordable: AI upscales routinely use non-integer pitch (a 48-cell
+//! sprite at 512px is 10.667px per cell), which integer-only detection can
+//! never find.
+//!
+//! Scoring: each comb boundary claims a fixed one- or two-index window, and
+//! the score is the captured energy fraction minus the covered weight
+//! fraction — an energy-concentration measure that is 0 for noise and for
+//! vacuous dense combs, so no candidate can win by coverage alone.
+//! Harmonics (2x pitch) miss half the true edges and score poorly;
+//! sub-pitches (pitch/2) capture the same energy at double the coverage and
+//! score lower, with an explicit refined comparison against integer
+//! multiples as a safety net.
+
+use crate::error::Result;
+use crate::parallel::*;
 use palette::Oklab;
-use rayon::prelude::*;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::color::oklab::{oklab_distance_sq, rgba_to_oklab};
-use crate::pipeline::{GridDetectConfig, PipelineState};
+use crate::pipeline::{Grid, GridDetectConfig, PipelineState};
 
-/// Result of grid detection for a single candidate.
-#[derive(Debug, Clone)]
-struct CandidateResult {
-    grid_size: u32,
-    phase_x: u32,
-    phase_y: u32,
-    /// Edge alignment score: ratio of mean gradient at grid boundaries to mean
-    /// gradient at non-boundary positions. Higher = better grid alignment.
-    score: f32,
+/// Phase-scan step during the coarse pass (px).
+const PHASE_STEP: f64 = 0.5;
+/// Phase-scan step during refinement (px).
+const PHASE_STEP_FINE: f64 = 0.1;
+/// Tie threshold for the harmonic rule: candidates scoring within this factor
+/// of the maximum form the tie set, and the largest pitch in it wins.
+const TIE_FACTOR: f64 = 1.15;
+/// The nearest integer pitch wins over a refined fractional estimate when it
+/// scores at least this fraction of the refined score, keeping clean
+/// upscales bit-identical.
+const INT_SNAP_TOLERANCE: f64 = 0.97;
+/// Phase closer to an integer than this rounds to it.
+const INT_SNAP_PHASE: f64 = 0.25;
+
+/// Resolve a manual grid override from the config, if any.
+///
+/// `override_grid` (programmatic, e.g. per sprite-sheet tile) wins over
+/// `override_size`/`override_phase`. Phase defaults to (0, 0) here; the
+/// detection path auto-detects a better phase when only the size is given.
+pub fn override_grid(config: &GridDetectConfig) -> Option<Grid> {
+    if let Some(grid) = config.override_grid {
+        // Programmatic grids (e.g. per sprite-sheet tile) are exact and
+        // never coarsened — the sheet-level grid was already coarsened once.
+        return Some(grid);
+    }
+    config.override_size.map(|size| {
+        coarsen(
+            Grid::from_size_phase(size, config.override_phase.unwrap_or((0, 0))),
+            config.coarsen,
+        )
+    })
 }
 
-/// Detect the pixel grid size and phase offset in the image.
-///
-/// Uses edge-alignment analysis: for each candidate grid size, we measure
-/// where color transitions occur. In true pixel art at scale N, color changes
-/// happen at grid boundaries (every Nth pixel) and NOT between them.
-///
-/// The score = mean_diff_at_grid_lines / mean_diff_off_grid_lines.
-/// The correct grid size maximizes this because ALL transitions align to its
-/// grid. Smaller factors (N/2) score lower because only half their grid lines
-/// coincide with real transitions.
+/// Multiply a grid's pitch by an integer factor, preserving phase (coarse
+/// block boundaries remain a subset of the fine grid's).
+fn coarsen(grid: Grid, factor: u32) -> Grid {
+    if factor <= 1 {
+        return grid;
+    }
+    let f = factor as f32;
+    Grid::new(
+        grid.pitch_x * f,
+        grid.pitch_y * f,
+        grid.phase_x,
+        grid.phase_y,
+    )
+}
+
+/// Detect the pixel grid (pitch and phase) of the image.
 pub fn detect_grid(state: &mut PipelineState, config: &GridDetectConfig) -> Result<()> {
     let image = &state.image;
     let width = image.width();
     let height = image.height();
 
     // Handle overrides
+    if let Some(grid) = config.override_grid {
+        grid.validate(width, height)?;
+        info!(?grid, "Using full grid override");
+        state.grid = Some(grid);
+        return Ok(());
+    }
     if let Some(size) = config.override_size {
-        if let Some(phase) = config.override_phase {
-            // Both size and phase overridden — use as-is
-            info!(grid_size = size, phase_x = phase.0, phase_y = phase.1, "Using override grid size and phase");
-            state.grid_size = Some(size);
-            state.grid_phase = Some(phase);
-            return Ok(());
-        }
-
-        // Size overridden but phase not — auto-detect best phase for this size
-        let oklab_pixels: Vec<Oklab> = image.pixels().map(|p| rgba_to_oklab(*p)).collect();
-        let best_phase = find_best_phase(&oklab_pixels, width, height, size);
-        info!(
-            grid_size = size,
-            phase_x = best_phase.0,
-            phase_y = best_phase.1,
-            "Using override grid size with auto-detected phase"
-        );
-        state.grid_size = Some(size);
-        state.grid_phase = Some(best_phase);
+        let base = if let Some(phase) = config.override_phase {
+            info!(
+                grid_size = size,
+                phase_x = phase.0,
+                phase_y = phase.1,
+                "Using override grid size and phase"
+            );
+            Grid::from_size_phase(size, phase)
+        } else {
+            // Size overridden but phase not — auto-detect the phase for this
+            // pitch from the gradient profiles (works for fractional sizes).
+            let (cols, rows) = compute_profiles(image);
+            let (phase_x, _) = best_phase_for(&cols, size as f64, PHASE_STEP_FINE);
+            let (phase_y, _) = best_phase_for(&rows, size as f64, PHASE_STEP_FINE);
+            info!(
+                grid_size = size,
+                phase_x, phase_y, "Using override grid size with auto-detected phase"
+            );
+            Grid::new(size, size, phase_x as f32, phase_y as f32)
+        };
+        let grid = coarsen(base, config.coarsen);
+        grid.validate(width, height)?;
+        state.grid = Some(grid);
         return Ok(());
     }
 
-    let max_candidate = config
+    if width < 4 || height < 4 {
+        warn!(width, height, "Image too small for grid detection");
+        return Ok(());
+    }
+
+    let min_dim = width.min(height);
+    let max_pitch = config
         .max_candidate
-        .min(width / 2)
-        .min(height / 2)
-        .max(2);
+        .map(|m| m as f64)
+        .unwrap_or_else(|| ((min_dim / 4) as f64).clamp(16.0, 96.0))
+        .min((min_dim / 2) as f64);
 
-    // Pre-compute OKLAB values for the entire image (done once)
-    let oklab_pixels: Vec<Oklab> = image.pixels().map(|p| rgba_to_oklab(*p)).collect();
+    let (cols, rows) = compute_profiles(image);
 
-    // Phase 1: Coarse pass — test all candidate sizes with phase (0,0), in parallel
-    let coarse_results: Vec<CandidateResult> = (2..=max_candidate)
-        .into_par_iter()
-        .map(|candidate| {
-            let score = compute_edge_alignment(
-                &oklab_pixels,
-                width,
-                height,
-                candidate,
-                0,
-                0,
-            );
-            CandidateResult {
-                grid_size: candidate,
-                phase_x: 0,
-                phase_y: 0,
-                score,
-            }
-        })
-        .collect();
+    // Per-axis fractional scan
+    let curve_x = scan_axis(&cols, max_pitch);
+    let curve_y = scan_axis(&rows, max_pitch);
 
-    // Store diagnostic scores
-    for r in &coarse_results {
-        debug!(grid_size = r.grid_size, score = r.score, "Coarse pass");
-        state
-            .diagnostics
-            .grid_variance_scores
-            .push((r.grid_size, r.score));
-    }
+    // Diagnostics: thin the score curve to at most ~two entries per pitch
+    // unit so UIs can render it.
+    state.diagnostics.grid_scores = thin_curve(&curve_x);
 
-    // Sort by score descending
-    let mut sorted_coarse = coarse_results;
-    sorted_coarse.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
-
-    // Phase 2: Fine pass — scan phase offsets
-    // For small candidates (≤ threshold): exhaustive phase scan (cheap, small phase space)
-    // For large candidates in top-N: limited phase scan (subsample phase space)
-    let phase_scan_threshold = 8;
-    let num_top_candidates = 5.min(sorted_coarse.len());
-
-    // Collect all (candidate, phase_x, phase_y) jobs to run in parallel
-    let mut phase_jobs: Vec<(u32, u32, u32)> = Vec::new();
-
-    // Small candidates: exhaustive phase scan
-    for candidate in 2..=max_candidate.min(phase_scan_threshold) {
-        for phase_x in 0..candidate {
-            for phase_y in 0..candidate {
-                if phase_x == 0 && phase_y == 0 {
-                    continue; // Already computed in coarse pass
-                }
-                phase_jobs.push((candidate, phase_x, phase_y));
-            }
-        }
-    }
-
-    // Top candidates above threshold: limited phase scan
-    // Only scan phases 0..min(candidate, 8) for each axis
-    for r in &sorted_coarse[..num_top_candidates] {
-        if r.grid_size <= phase_scan_threshold {
-            continue; // Already covered above
-        }
-        let max_phase = r.grid_size.min(8);
-        for phase_x in 0..max_phase {
-            for phase_y in 0..max_phase {
-                if phase_x == 0 && phase_y == 0 {
-                    continue;
-                }
-                phase_jobs.push((r.grid_size, phase_x, phase_y));
-            }
-        }
-    }
-
-    // Run all phase jobs in parallel
-    let phase_results: Vec<CandidateResult> = phase_jobs
-        .par_iter()
-        .map(|&(candidate, phase_x, phase_y)| {
-            let score = compute_edge_alignment(
-                &oklab_pixels,
-                width,
-                height,
-                candidate,
-                phase_x,
-                phase_y,
-            );
-            CandidateResult {
-                grid_size: candidate,
-                phase_x,
-                phase_y,
-                score,
-            }
-        })
-        .collect();
-
-    // Find the best overall result (from coarse + phase results)
-    let mut best = sorted_coarse[0].clone();
-    for r in &phase_results {
-        if r.score > best.score {
-            best = r.clone();
-        }
-    }
-
-    // Compute confidence based on how much the best score exceeds the runner-up
-    // at a different grid size
-    let runner_up = sorted_coarse
-        .iter()
-        .find(|r| r.grid_size != best.grid_size);
-    let confidence = match runner_up {
-        Some(r) if best.score > 0.0 => {
-            (1.0 - r.score / best.score).clamp(0.0, 1.0)
-        }
-        _ => 1.0,
+    let Some((mut px, mut phx, sx)) = pick_candidate(&cols, &curve_x) else {
+        warn!("Grid detection found no candidates (horizontal axis)");
+        return Ok(());
+    };
+    let Some((mut py, mut phy, sy)) = pick_candidate(&rows, &curve_y) else {
+        warn!("Grid detection found no candidates (vertical axis)");
+        return Ok(());
     };
 
+    // Refine each axis (alternating parabolic pitch/phase refinement).
+    (px, phx) = refine_axis(&cols, px, phx);
+    (py, phy) = refine_axis(&rows, py, phy);
+
+    // Cross-axis harmonic reconciliation: when one axis sits at an integer
+    // multiple of the other, the coarser one has usually locked onto a
+    // harmonic of the true pitch (dither and streak patterns make that
+    // easy). Re-refine the coarser axis at the finer axis's pitch and adopt
+    // it when it scores competitively — agreement between axes is strong
+    // evidence. A genuinely anisotropic image keeps its ratio, because the
+    // sub-pitch scores poorly there (same energy, double coverage).
+    {
+        let reconcile = |p_big: &mut f64, ph_big: &mut f64, prof: &AxisProfile, p_small: f64| {
+            let m = *p_big / p_small;
+            let m_round = m.round();
+            if (2.0..=4.0).contains(&m_round) && (m - m_round).abs() < 0.06 * m_round {
+                let (cand_p, cand_ph) = refine_axis(prof, p_small, 0.0);
+                let cand_s = score_axis(prof, cand_p, cand_ph);
+                let cur_s = score_axis(prof, *p_big, *ph_big);
+                if cand_s * TIE_FACTOR >= cur_s {
+                    debug!(
+                        from = *p_big,
+                        to = cand_p,
+                        "Cross-axis reconciliation: adopting the finer pitch"
+                    );
+                    *p_big = cand_p;
+                    *ph_big = cand_ph;
+                }
+            }
+        };
+        if px > py {
+            reconcile(&mut px, &mut phx, &cols, py);
+        } else if py > px {
+            reconcile(&mut py, &mut phy, &rows, px);
+        }
+    }
+
+    // Square-grid policy: constrain equal when the two pitches agree within
+    // tolerance; re-refine each axis's phase at the shared pitch.
+    let tol = (0.02 * px.max(py)).max(0.25);
+    if (px - py).abs() <= tol && (px - py).abs() > f64::EPSILON {
+        let shared = (px * sx + py * sy) / (sx + sy).max(f64::EPSILON);
+        px = shared;
+        py = shared;
+        (phx, _) = best_phase_for(&cols, shared, PHASE_STEP_FINE);
+        (phy, _) = best_phase_for(&rows, shared, PHASE_STEP_FINE);
+    }
+
+    // Integer snap: clean upscales must come out exact. A nearby integer
+    // pitch (with re-scanned integer-rounded phase) is preferred whenever it
+    // scores essentially as well as the refined fractional estimate.
+    for (p, ph, prof) in [(&mut px, &mut phx, &cols), (&mut py, &mut phy, &rows)] {
+        let p_int = p.round();
+        if p_int < 2.0 || (*p - p_int).abs() >= 0.5 {
+            continue;
+        }
+        let (int_phase, int_score) = best_phase_for(prof, p_int, PHASE_STEP_FINE);
+        let refined_score = score_axis(prof, *p, *ph);
+        if int_score >= refined_score * INT_SNAP_TOLERANCE {
+            *p = p_int;
+            *ph = if (int_phase - int_phase.round()).abs() < INT_SNAP_PHASE {
+                int_phase.round().rem_euclid(p_int)
+            } else {
+                int_phase
+            };
+        }
+    }
+
+    let detected = Grid::new(px as f32, py as f32, phx as f32, phy as f32);
+    let grid = coarsen(detected, config.coarsen);
+    if grid.validate(width, height).is_err() {
+        warn!(
+            ?grid,
+            "Detected grid failed validation; leaving image untouched"
+        );
+        return Ok(());
+    }
+
+    // Confidence: edge quality at the chosen grid x separation from the best
+    // non-harmonic alternative.
+    let quality = quality_axis(&cols, px, phx).min(quality_axis(&rows, py, phy));
+    let separation = separation_score(&curve_x, px).min(separation_score(&curve_y, py));
+    let confidence = (quality * separation).max(0.0).sqrt() as f32;
+
+    debug!(px, py, phx, phy, quality, separation, "Grid candidate");
+
+    // Diagnostics keep the RAW detection; state.grid gets the coarsened one.
+    state.diagnostics.grid_best_guess = Some(detected);
+    state.diagnostics.grid_confidence = Some(confidence);
+
+    if confidence < config.min_confidence {
+        warn!(
+            pitch_x = px,
+            pitch_y = py,
+            confidence,
+            "Grid detection confidence below floor; not snapping (pass --grid-size to force)"
+        );
+        return Ok(());
+    }
+
     info!(
-        grid_size = best.grid_size,
-        phase_x = best.phase_x,
-        phase_y = best.phase_y,
-        score = best.score,
+        pitch_x = px,
+        pitch_y = py,
+        phase_x = phx,
+        phase_y = phy,
         confidence,
         "Grid detected"
     );
-
-    state.grid_size = Some(best.grid_size);
-    state.grid_phase = Some((best.phase_x, best.phase_y));
-    state.diagnostics.grid_confidence = Some(confidence);
+    state.grid = Some(grid);
 
     Ok(())
 }
 
-/// Find the best phase offset for a given grid size by testing all possibilities.
-///
-/// For small grid sizes (≤12), scans all phase_x × phase_y combinations.
-/// For larger sizes, scans a limited window (0..12 for each axis).
-/// All jobs run in parallel via rayon.
-fn find_best_phase(
-    oklab_pixels: &[Oklab],
-    width: u32,
-    height: u32,
-    grid_size: u32,
-) -> (u32, u32) {
-    let max_phase = grid_size.min(12);
-
-    let results: Vec<(u32, u32, f32)> = (0..max_phase)
-        .into_par_iter()
-        .flat_map(|px| {
-            (0..max_phase)
-                .into_par_iter()
-                .map(move |py| {
-                    let score =
-                        compute_edge_alignment(oklab_pixels, width, height, grid_size, px, py);
-                    (px, py, score)
-                })
-        })
-        .collect();
-
-    results
-        .into_iter()
-        .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap())
-        .map(|(px, py, _)| (px, py))
-        .unwrap_or((0, 0))
+/// Gradient profile along one axis. `energy[j]`/`weight[j]` describe the
+/// transition between position `j-1` and `j` (valid for `1 <= j < len`).
+struct AxisProfile {
+    energy: Vec<f64>,
+    weight: Vec<f64>,
+    total_energy: f64,
+    total_weight: f64,
+    len: u32,
 }
 
-/// Compute edge alignment score for a candidate grid size and phase.
+/// Reduce the image to per-column and per-row gradient profiles.
 ///
-/// Measures the ratio of color gradients at grid boundaries vs non-boundaries.
-/// For the correct grid size, transitions happen at grid lines and nowhere else,
-/// so this ratio is maximized.
-///
-/// Examines both horizontal transitions (between adjacent columns) and
-/// vertical transitions (between adjacent rows).
-fn compute_edge_alignment(
-    oklab_pixels: &[Oklab],
-    width: u32,
-    height: u32,
-    grid_size: u32,
-    phase_x: u32,
-    phase_y: u32,
-) -> f32 {
-    let mut on_grid_total = 0.0f64;
-    let mut on_grid_count = 0u64;
-    let mut off_grid_total = 0.0f64;
-    let mut off_grid_count = 0u64;
+/// Pair energy is alpha-aware: the color term is gated by the smaller alpha
+/// (transparent pixels carry garbage RGB that must not contribute) and an
+/// alpha-difference term makes silhouette edges count as evidence. The pair
+/// weight is the larger alpha, so fully transparent regions are dead weight.
+fn compute_profiles(image: &image::RgbaImage) -> (AxisProfile, AxisProfile) {
+    let width = image.width() as usize;
+    let height = image.height() as usize;
 
-    // Vertical transitions (between row y-1 and row y)
-    for y in 1..height {
-        // A grid line occurs at positions where a new block starts
-        let is_grid_line = if y >= phase_y {
-            (y - phase_y).is_multiple_of(grid_size)
-        } else {
-            false
-        };
+    let oklab: Vec<Oklab> = image.pixels().map(|p| rgba_to_oklab(*p)).collect();
+    let alpha: Vec<f32> = image.pixels().map(|p| p[3] as f32 / 255.0).collect();
 
-        for x in 0..width {
-            let idx_curr = (y * width + x) as usize;
-            let idx_prev = ((y - 1) * width + x) as usize;
-            let diff = oklab_distance_sq(oklab_pixels[idx_curr], oklab_pixels[idx_prev]);
-
-            if is_grid_line {
-                on_grid_total += diff as f64;
-                on_grid_count += 1;
-            } else {
-                off_grid_total += diff as f64;
-                off_grid_count += 1;
-            }
-        }
-    }
-
-    // Horizontal transitions (between column x-1 and column x)
-    for y in 0..height {
-        for x in 1..width {
-            let is_grid_line = if x >= phase_x {
-                (x - phase_x).is_multiple_of(grid_size)
-            } else {
-                false
-            };
-
-            let idx_curr = (y * width + x) as usize;
-            let idx_prev = (y * width + x - 1) as usize;
-            let diff = oklab_distance_sq(oklab_pixels[idx_curr], oklab_pixels[idx_prev]);
-
-            if is_grid_line {
-                on_grid_total += diff as f64;
-                on_grid_count += 1;
-            } else {
-                off_grid_total += diff as f64;
-                off_grid_count += 1;
-            }
-        }
-    }
-
-    if on_grid_count == 0 {
-        return 0.0;
-    }
-
-    let on_avg = on_grid_total / on_grid_count as f64;
-    let off_avg = if off_grid_count > 0 {
-        off_grid_total / off_grid_count as f64
-    } else {
-        0.0
+    let pair = |i1: usize, i2: usize| -> (f64, f64) {
+        let a1 = alpha[i1];
+        let a2 = alpha[i2];
+        let color = a1.min(a2) * oklab_distance_sq(oklab[i1], oklab[i2]);
+        let da = a1 - a2;
+        ((color + da * da) as f64, a1.max(a2) as f64)
     };
 
-    (on_avg / (off_avg + 1e-10)) as f32
+    // Both profiles accumulated in one parallel pass over rows.
+    let (col_acc, row_acc) = (0..height)
+        .into_par_iter()
+        .fold(
+            || {
+                (
+                    vec![(0.0f64, 0.0f64); width],
+                    vec![(0.0f64, 0.0f64); height],
+                )
+            },
+            |(mut cols, mut rows), y| {
+                let row = y * width;
+                for (x, col) in cols.iter_mut().enumerate().skip(1) {
+                    let (pe, pw) = pair(row + x - 1, row + x);
+                    col.0 += pe;
+                    col.1 += pw;
+                }
+                if y >= 1 {
+                    let prev = (y - 1) * width;
+                    for x in 0..width {
+                        let (pe, pw) = pair(prev + x, row + x);
+                        rows[y].0 += pe;
+                        rows[y].1 += pw;
+                    }
+                }
+                (cols, rows)
+            },
+        )
+        .reduce(
+            || {
+                (
+                    vec![(0.0f64, 0.0f64); width],
+                    vec![(0.0f64, 0.0f64); height],
+                )
+            },
+            |(mut c1, mut r1), (c2, r2)| {
+                for i in 0..c1.len() {
+                    c1[i].0 += c2[i].0;
+                    c1[i].1 += c2[i].1;
+                }
+                for i in 0..r1.len() {
+                    r1[i].0 += r2[i].0;
+                    r1[i].1 += r2[i].1;
+                }
+                (c1, r1)
+            },
+        );
+
+    let make = |acc: Vec<(f64, f64)>, len: usize| {
+        let energy: Vec<f64> = acc.iter().map(|&(e, _)| e).collect();
+        let weight: Vec<f64> = acc.iter().map(|&(_, w)| w).collect();
+        AxisProfile {
+            total_energy: energy.iter().sum(),
+            total_weight: weight.iter().sum(),
+            energy,
+            weight,
+            len: len as u32,
+        }
+    };
+
+    (make(col_acc, width), make(row_acc, height))
+}
+
+/// Score a (pitch, phase) comb against a profile: energy concentration.
+///
+/// `captured energy fraction − captured weight (coverage) fraction`. A comb
+/// that captures all gradient energy with sparse coverage scores near 1; a
+/// comb whose capture is proportional to its coverage (noise, or a vacuous
+/// dense comb like pitch 2 covering every index) scores 0. This makes
+/// sub-pitches (pitch/2) score strictly lower than the true pitch — they
+/// capture the same energy with double the coverage.
+fn score_axis(p: &AxisProfile, pitch: f64, phase: f64) -> f64 {
+    if p.total_energy <= f64::EPSILON {
+        return 0.0;
+    }
+    // Two window policies, scored under both, best kept: single-index
+    // windows discriminate sharp small-pitch grids (a pair window at pitch 2
+    // covers every index and is vacuous), pair windows catch soft AA/ringing
+    // edges whose energy spreads over two indices. Taking the max keeps the
+    // score continuous in pitch — a hard switch at some pitch threshold
+    // would let 3.99 always beat 4.0 or vice versa.
+    let mut best = f64::MIN;
+    for pair_always in [false, true] {
+        let (on_e, on_w, n_bounds) = capture(p, pitch, phase, pair_always);
+        if n_bounds == 0 {
+            continue;
+        }
+        let s = on_e / p.total_energy - on_w / p.total_weight.max(f64::EPSILON);
+        if s > best {
+            best = s;
+        }
+    }
+    if best == f64::MIN {
+        0.0
+    } else {
+        best
+    }
+}
+
+/// Edge quality in [0, 1] at a (pitch, phase): the comb's energy
+/// concentration normalized by the best it could possibly be at its
+/// coverage — 1 when the comb explains all gradient energy, 0 when its
+/// capture is proportional to coverage (nothing grid-like).
+///
+/// The windows are widened by ±1px when the pitch allows: soft edges from
+/// AA or upscaler ringing spread energy over two indices and must not read
+/// as unexplained.
+fn quality_axis(p: &AxisProfile, pitch: f64, phase: f64) -> f64 {
+    let len = p.len as i64;
+    let mut on_e = 0.0;
+    let mut on_w = 0.0;
+    let mut n: u32 = 0;
+    let mut last_hi: i64 = 0;
+    let widen: i64 = if pitch >= 3.0 { 1 } else { 0 };
+
+    let start = if phase > 0.0 { phase } else { phase + pitch };
+    let mut i: i64 = 0;
+    loop {
+        let b = start + i as f64 * pitch;
+        i += 1;
+        if b >= len as f64 {
+            break;
+        }
+        if b <= 0.0 {
+            continue;
+        }
+        let lo = ((b.floor() as i64) - widen)
+            .clamp(1, len - 1)
+            .max(last_hi + 1);
+        let hi = ((b.ceil() as i64) + widen).clamp(1, len - 1);
+        for j in lo..=hi {
+            on_e += p.energy[j as usize];
+            on_w += p.weight[j as usize];
+        }
+        last_hi = hi;
+        n += 1;
+    }
+    if n == 0 || p.total_energy <= f64::EPSILON {
+        return 0.0;
+    }
+    let e_frac = on_e / p.total_energy;
+    let w_frac = (on_w / p.total_weight.max(f64::EPSILON)).min(1.0 - 1e-6);
+    ((e_frac - w_frac) / (1.0 - w_frac)).clamp(0.0, 1.0)
+}
+
+/// Capture the per-boundary gradients: returns (energy, weight, count).
+///
+/// A boundary near an integer position claims exactly that transition index;
+/// a genuinely fractional boundary claims the floor/ceil pair (the physical
+/// transition sits at one of the two depending on the generator's rounding
+/// convention). Fixed windows keep a slightly-wrong pitch from
+/// cherry-picking neighboring edges (which a max-over-band search would),
+/// so the estimate carries no upward bias.
+fn capture(p: &AxisProfile, pitch: f64, phase: f64, pair_always: bool) -> (f64, f64, u32) {
+    let len = p.len as i64;
+    let mut on_e = 0.0;
+    let mut on_w = 0.0;
+    let mut n: u32 = 0;
+    let mut last: i64 = 0;
+
+    // Interior boundaries only: b in (0, len). Start from the first > 0.
+    let start = if phase > 0.0 { phase } else { phase + pitch };
+    let mut i: i64 = 0;
+    loop {
+        let b = start + i as f64 * pitch;
+        i += 1;
+        if b >= len as f64 {
+            break;
+        }
+        if b <= 0.0 {
+            continue;
+        }
+        // Window per boundary: the pair {ceil(b)-1, ceil(b)} — for an
+        // integer boundary the edge plus the index an AA blend pixel
+        // occupies, for a fractional one the floor/ceil rounding-convention
+        // pair — or the single nearest index when the boundary is
+        // near-integer and the caller asked for tight windows.
+        let (lo, hi) = if !pair_always && (b - b.round()).abs() < 0.25 {
+            let c = (b.round() as i64).clamp(1, len - 1);
+            (c, c)
+        } else {
+            let hi = (b.ceil() as i64).clamp(1, len - 1);
+            ((hi - 1).max(1), hi)
+        };
+        for j in lo.max(last + 1)..=hi {
+            on_e += p.energy[j as usize];
+            on_w += p.weight[j as usize];
+        }
+        last = hi;
+        n += 1;
+    }
+    (on_e, on_w, n)
+}
+
+/// Best phase in [0, pitch) for a given pitch, scanned at `step`.
+fn best_phase_for(p: &AxisProfile, pitch: f64, step: f64) -> (f64, f64) {
+    let mut best = (0.0, f64::MIN);
+    let mut phase = 0.0;
+    while phase < pitch {
+        let s = score_axis(p, pitch, phase);
+        if s > best.1 {
+            best = (phase, s);
+        }
+        phase += step;
+    }
+    best
+}
+
+/// Scan all pitches in [2, max_pitch] with an adaptive step; returns
+/// (pitch, best_phase, score) per sample.
+fn scan_axis(p: &AxisProfile, max_pitch: f64) -> Vec<(f64, f64, f64)> {
+    let len = p.len as f64;
+    let mut pitches = Vec::new();
+    let mut pitch = 2.0;
+    while pitch <= max_pitch {
+        pitches.push(pitch);
+        // Bound comb drift across the axis to <= 0.5px.
+        pitch += (pitch * pitch / (2.0 * len)).clamp(0.01, 0.5);
+    }
+
+    pitches
+        .into_par_iter()
+        .map(|pitch| {
+            let (phase, score) = best_phase_for(p, pitch, PHASE_STEP);
+            (pitch, phase, score)
+        })
+        .collect()
+}
+
+/// Harmonic rule: take the best-scoring sample, then prefer an integer
+/// multiple of its pitch when the multiple — after refinement — scores
+/// within TIE_FACTOR. A sub-pitch (pitch/2) scores comparably to the true
+/// pitch because every one of its boundaries is consistent with the finer
+/// comb, so among the harmonic family the largest competitive pitch is the
+/// true one.
+fn pick_candidate(p: &AxisProfile, curve: &[(f64, f64, f64)]) -> Option<(f64, f64, f64)> {
+    let &(bp, bph, bs) = curve
+        .iter()
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .filter(|&&(_, _, s)| s > 0.0)?;
+
+    let max_pitch = curve.last().map(|&(pt, _, _)| pt).unwrap_or(bp);
+    let mut winner = (bp, bph, bs);
+    for m in [2.0, 3.0, 4.0] {
+        let target = bp * m;
+        if target > max_pitch {
+            break;
+        }
+        // Seed from the best sample near the multiple, then refine.
+        let Some(&(sp, sph, _)) = curve
+            .iter()
+            .filter(|&&(pt, _, _)| (pt / target - 1.0).abs() < 0.06)
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+        else {
+            continue;
+        };
+        let (rp, rph) = refine_axis(p, sp, sph);
+        let rs = score_axis(p, rp, rph);
+        if rs * TIE_FACTOR >= bs {
+            winner = (rp, rph, rs);
+        }
+    }
+    Some(winner)
+}
+
+/// Best score among pitches outside the winner's harmonic family, as a
+/// separation measure in [0, 1].
+fn separation_score(curve: &[(f64, f64, f64)], winner_pitch: f64) -> f64 {
+    let is_harmonic = |p: f64| {
+        let r = if p > winner_pitch {
+            p / winner_pitch
+        } else {
+            winner_pitch / p
+        };
+        (r - r.round()).abs() < 0.08 * r.round().max(1.0)
+    };
+    let winner_score = curve
+        .iter()
+        .filter(|&&(p, _, _)| (p - winner_pitch).abs() < 0.5)
+        .map(|&(_, _, s)| s)
+        .fold(0.0f64, f64::max)
+        .max(f64::EPSILON);
+    let best_other = curve
+        .iter()
+        .filter(|&&(p, _, _)| !is_harmonic(p))
+        .map(|&(_, _, s)| s)
+        .fold(0.0f64, f64::max);
+    if best_other <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - best_other / winner_score).clamp(0.0, 1.0)
+}
+
+/// Alternate pitch refinement (shrinking-step local search) with fine phase
+/// re-scan. The score surface is a staircase near the peak, so a fixed-step
+/// parabola is unstable; halving the step each round converges instead.
+fn refine_axis(p: &AxisProfile, mut pitch: f64, mut phase: f64) -> (f64, f64) {
+    let len = p.len as f64;
+    let mut dp = (pitch * pitch / (2.0 * len)).clamp(0.01, 0.5);
+    for _ in 0..5 {
+        // Evaluate the three-point neighborhood at the current step; move to
+        // the best, or stay and shrink.
+        let s = |pt: f64| {
+            if pt < 2.0 {
+                f64::MIN
+            } else {
+                best_phase_for(p, pt, PHASE_STEP_FINE).1
+            }
+        };
+        let (s0, s1, s2) = (s(pitch - dp), s(pitch), s(pitch + dp));
+        if s0 > s1 && s0 >= s2 {
+            pitch -= dp;
+        } else if s2 > s1 && s2 > s0 {
+            pitch += dp;
+        } else {
+            // Local max: parabolic sub-step estimate, then shrink.
+            let denom = s0 - 2.0 * s1 + s2;
+            if denom.abs() > f64::EPSILON {
+                let offset = 0.5 * (s0 - s2) / denom;
+                if offset.abs() <= 1.0 {
+                    pitch += offset * dp;
+                }
+            }
+            dp *= 0.5;
+        }
+        pitch = pitch.max(2.0);
+    }
+
+    // Fine phase re-scan around the final pitch.
+    let mut best = (phase, score_axis(p, pitch, phase));
+    let mut ph = 0.0;
+    while ph < pitch {
+        let sc = score_axis(p, pitch, ph);
+        if sc > best.1 {
+            best = (ph, sc);
+        }
+        ph += PHASE_STEP_FINE;
+    }
+    phase = best.0;
+    (pitch, phase)
+}
+
+/// Thin a score curve to at most ~2 samples per pitch unit (max per bucket)
+/// for display purposes.
+fn thin_curve(curve: &[(f64, f64, f64)]) -> Vec<(f32, f32)> {
+    let mut buckets: std::collections::BTreeMap<i64, (f64, f64)> =
+        std::collections::BTreeMap::new();
+    for &(pitch, _, score) in curve {
+        let key = (pitch * 2.0).round() as i64;
+        let entry = buckets.entry(key).or_insert((pitch, score));
+        if score > entry.1 {
+            *entry = (pitch, score);
+        }
+    }
+    buckets
+        .values()
+        .map(|&(p, s)| (p as f32, s as f32))
+        .collect()
 }
 
 #[cfg(test)]
@@ -314,233 +654,300 @@ mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
 
-    /// Create a synthetic pixel art image: a small image upscaled by `scale`.
-    fn make_synthetic(small_w: u32, small_h: u32, scale: u32) -> RgbaImage {
-        let colors = [
-            Rgba([255, 0, 0, 255]),
-            Rgba([0, 255, 0, 255]),
-            Rgba([0, 0, 255, 255]),
-            Rgba([255, 255, 0, 255]),
-            Rgba([255, 0, 255, 255]),
-            Rgba([0, 255, 255, 255]),
-            Rgba([128, 128, 128, 255]),
-            Rgba([255, 128, 0, 255]),
-        ];
-
-        let big_w = small_w * scale;
-        let big_h = small_h * scale;
-        let mut img = RgbaImage::new(big_w, big_h);
-
-        for sy in 0..small_h {
-            for sx in 0..small_w {
-                let color_idx = ((sy * 3 + sx * 7 + sy * sx) as usize) % colors.len();
-                let color = colors[color_idx];
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        img.put_pixel(sx * scale + dx, sy * scale + dy, color);
-                    }
+    /// Render an n x n logical sprite at an arbitrary (possibly fractional)
+    /// pitch using the round-edge convention.
+    fn render_at_pitch(cells: u32, pitch: f64, phase: f64, colors: &[Rgba<u8>]) -> RgbaImage {
+        let size = (cells as f64 * pitch + phase).ceil() as u32;
+        let mut img = RgbaImage::from_pixel(size, size, Rgba([128, 128, 128, 255]));
+        for y in 0..size {
+            for x in 0..size {
+                if (x as f64) < phase || (y as f64) < phase {
+                    continue;
                 }
+                let cx = ((x as f64 - phase) / pitch).floor() as usize;
+                let cy = ((y as f64 - phase) / pitch).floor() as usize;
+                let color = colors[(cy * 31 + cx * 17 + cy * cx * 7) % colors.len()];
+                img.put_pixel(x, y, color);
             }
         }
-
         img
     }
 
-    /// Create a synthetic pixel art image with AA noise at block boundaries.
-    fn make_synthetic_with_aa(small_w: u32, small_h: u32, scale: u32) -> RgbaImage {
-        let colors = [
+    fn palette() -> Vec<Rgba<u8>> {
+        vec![
             Rgba([255, 0, 0, 255]),
             Rgba([0, 255, 0, 255]),
             Rgba([0, 0, 255, 255]),
             Rgba([255, 255, 0, 255]),
-            Rgba([255, 0, 255, 255]),
-            Rgba([0, 255, 255, 255]),
-        ];
+            Rgba([30, 30, 30, 255]),
+            Rgba([220, 220, 220, 255]),
+        ]
+    }
 
-        let big_w = small_w * scale;
-        let big_h = small_h * scale;
-        let mut img = RgbaImage::new(big_w, big_h);
-
-        let mut sprite = vec![vec![Rgba([0u8, 0, 0, 255]); small_w as usize]; small_h as usize];
-        for sy in 0..small_h {
-            for sx in 0..small_w {
-                let idx = ((sy * 3 + sx * 7 + sy * sx) as usize) % colors.len();
-                sprite[sy as usize][sx as usize] = colors[idx];
-            }
-        }
-
-        // Upscale
-        for sy in 0..small_h {
-            for sx in 0..small_w {
-                let color = sprite[sy as usize][sx as usize];
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        img.put_pixel(sx * scale + dx, sy * scale + dy, color);
-                    }
-                }
-            }
-        }
-
-        // Inject AA at horizontal boundaries
-        for sy in 0..small_h - 1 {
-            for sx in 0..small_w {
-                let c1 = sprite[sy as usize][sx as usize];
-                let c2 = sprite[(sy + 1) as usize][sx as usize];
-                if c1 != c2 {
-                    let blend = Rgba([
-                        ((c1[0] as u16 + c2[0] as u16) / 2) as u8,
-                        ((c1[1] as u16 + c2[1] as u16) / 2) as u8,
-                        ((c1[2] as u16 + c2[2] as u16) / 2) as u8,
-                        255,
-                    ]);
-                    let boundary_y = (sy + 1) * scale;
-                    for dx in 0..scale {
-                        if boundary_y > 0 {
-                            img.put_pixel(sx * scale + dx, boundary_y - 1, blend);
-                        }
-                        img.put_pixel(sx * scale + dx, boundary_y, blend);
-                    }
-                }
-            }
-        }
-
-        // Inject AA at vertical boundaries
-        for sy in 0..small_h {
-            for sx in 0..small_w - 1 {
-                let c1 = sprite[sy as usize][sx as usize];
-                let c2 = sprite[sy as usize][(sx + 1) as usize];
-                if c1 != c2 {
-                    let blend = Rgba([
-                        ((c1[0] as u16 + c2[0] as u16) / 2) as u8,
-                        ((c1[1] as u16 + c2[1] as u16) / 2) as u8,
-                        ((c1[2] as u16 + c2[2] as u16) / 2) as u8,
-                        255,
-                    ]);
-                    let boundary_x = (sx + 1) * scale;
-                    for dy in 0..scale {
-                        if boundary_x > 0 {
-                            img.put_pixel(boundary_x - 1, sy * scale + dy, blend);
-                        }
-                        img.put_pixel(boundary_x, sy * scale + dy, blend);
-                    }
-                }
-            }
-        }
-
-        img
+    fn detect(img: RgbaImage) -> PipelineState {
+        let mut state = PipelineState::new(img);
+        detect_grid(&mut state, &GridDetectConfig::default()).unwrap();
+        state
     }
 
     #[test]
     fn test_detect_grid_scale_4() {
-        let img = make_synthetic(8, 8, 4);
-        let config = GridDetectConfig {
-            max_candidate: 16,
-            ..Default::default()
-        };
-        let mut state = PipelineState::new(img);
-        detect_grid(&mut state, &config).unwrap();
-
-        assert_eq!(state.grid_size, Some(4));
-        assert_eq!(state.grid_phase, Some((0, 0)));
+        let img = render_at_pitch(8, 4.0, 0.0, &palette());
+        let state = detect(img);
+        let grid = state.grid.expect("should detect");
+        assert_eq!(grid.pitch_x, 4.0, "pitch_x");
+        assert_eq!(grid.pitch_y, 4.0, "pitch_y");
+        assert_eq!(grid.display_phase(), (0.0, 0.0));
     }
 
     #[test]
     fn test_detect_grid_scale_2() {
-        let img = make_synthetic(16, 16, 2);
-        let config = GridDetectConfig {
-            max_candidate: 16,
-            ..Default::default()
-        };
-        let mut state = PipelineState::new(img);
-        detect_grid(&mut state, &config).unwrap();
-
-        assert_eq!(state.grid_size, Some(2));
+        let img = render_at_pitch(16, 2.0, 0.0, &palette());
+        let state = detect(img);
+        assert_eq!(state.grid.expect("should detect").pitch_x, 2.0);
     }
 
     #[test]
     fn test_detect_grid_scale_8() {
-        let img = make_synthetic(4, 4, 8);
-        let config = GridDetectConfig {
-            max_candidate: 16,
-            ..Default::default()
-        };
-        let mut state = PipelineState::new(img);
-        detect_grid(&mut state, &config).unwrap();
+        let img = render_at_pitch(6, 8.0, 0.0, &palette());
+        let state = detect(img);
+        assert_eq!(state.grid.expect("should detect").pitch_x, 8.0);
+    }
 
-        assert_eq!(state.grid_size, Some(8));
+    #[test]
+    fn test_detect_fractional_pitch() {
+        // 12 cells at pitch 10.667 → 128px. Integer-only detection could
+        // never find this.
+        let pitch = 128.0 / 12.0;
+        let img = render_at_pitch(12, pitch, 0.0, &palette());
+        let state = detect(img);
+        let grid = state.grid.expect("should detect fractional pitch");
+        assert!(
+            (grid.pitch_x as f64 - pitch).abs() < 0.05,
+            "pitch_x {} != {}",
+            grid.pitch_x,
+            pitch
+        );
+    }
+
+    #[test]
+    fn test_detect_with_large_margin() {
+        // 13px margin exceeds the old 8/12px phase-scan caps.
+        let img = render_at_pitch(8, 6.0, 13.0, &palette());
+        let state = detect(img);
+        let grid = state.grid.expect("should detect");
+        assert_eq!(grid.pitch_x, 6.0);
+        assert_eq!(grid.display_phase().0, 1.0); // 13 mod 6
+    }
+
+    #[test]
+    fn test_harmonic_ripple_prefers_true_pitch() {
+        // Clean 4x upscale plus a 2px alternating brightness ripple: the
+        // ripple gives pitch 2 a strong comb, but the true pitch is 4.
+        let mut img = render_at_pitch(12, 4.0, 0.0, &palette());
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                if x % 2 == 0 {
+                    let p = img.get_pixel_mut(x, y);
+                    p[0] = p[0].saturating_add(6);
+                    p[1] = p[1].saturating_add(6);
+                    p[2] = p[2].saturating_add(6);
+                }
+            }
+        }
+        let state = detect(img);
+        let grid = state.grid.expect("should detect");
+        assert_eq!(grid.pitch_x, 4.0, "must not lock onto the 2px ripple");
+    }
+
+    #[test]
+    fn test_transparent_rgb_garbage_ignored() {
+        // The RGB channels of fully transparent pixels are undefined data and
+        // must not affect detection: two images identical except for the
+        // hidden RGB in their transparent frame must detect identically.
+        let base = render_at_pitch(8, 5.0, 0.0, &palette());
+        let (w, h) = (base.width(), base.height());
+        let mut clean = base.clone();
+        let mut dirty = base;
+        for y in 0..h {
+            for x in 0..w {
+                if x < 3 || y < 3 || x >= w - 3 || y >= h - 3 {
+                    clean.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                    let noise = ((x * 7919 + y * 104729) % 256) as u8;
+                    dirty.put_pixel(
+                        x,
+                        y,
+                        Rgba([noise, noise.wrapping_mul(3), noise.wrapping_add(91), 0]),
+                    );
+                }
+            }
+        }
+        let s1 = detect(clean);
+        let s2 = detect(dirty);
+        let g1 = s1.diagnostics.grid_best_guess.expect("clean has a guess");
+        let g2 = s2.diagnostics.grid_best_guess.expect("dirty has a guess");
+        assert_eq!(g1.pitch_x, g2.pitch_x, "hidden RGB changed the estimate");
+        assert_eq!(g1.phase_x, g2.phase_x);
+        assert_eq!(
+            s1.diagnostics.grid_confidence,
+            s2.diagnostics.grid_confidence
+        );
     }
 
     #[test]
     fn test_detect_grid_with_aa_noise() {
-        let img = make_synthetic_with_aa(8, 8, 4);
-        let config = GridDetectConfig {
-            max_candidate: 16,
-            ..Default::default()
-        };
-        let mut state = PipelineState::new(img);
-        detect_grid(&mut state, &config).unwrap();
-
-        assert_eq!(state.grid_size, Some(4));
+        // Blend colors at cell boundaries (simple AA simulation).
+        let mut img = render_at_pitch(8, 4.0, 0.0, &palette());
+        let w = img.width();
+        let h = img.height();
+        for y in 0..h {
+            for bx in (4..w).step_by(4) {
+                let left = *img.get_pixel(bx - 2, y);
+                let right = *img.get_pixel(bx, y);
+                let blend = Rgba([
+                    ((left[0] as u16 + right[0] as u16) / 2) as u8,
+                    ((left[1] as u16 + right[1] as u16) / 2) as u8,
+                    ((left[2] as u16 + right[2] as u16) / 2) as u8,
+                    255,
+                ]);
+                img.put_pixel(bx - 1, y, blend);
+            }
+        }
+        let state = detect(img);
+        assert_eq!(state.grid.expect("should detect").pitch_x, 4.0);
     }
 
     #[test]
     fn test_override_grid_size() {
-        let img = make_synthetic(8, 8, 4);
+        let img = render_at_pitch(8, 4.0, 0.0, &palette());
         let config = GridDetectConfig {
-            override_size: Some(6),
+            override_size: Some(6.0),
             override_phase: Some((1, 2)),
             ..Default::default()
         };
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
-
-        assert_eq!(state.grid_size, Some(6));
-        assert_eq!(state.grid_phase, Some((1, 2)));
+        assert_eq!(state.grid, Some(Grid::from_integer(6, (1, 2))));
     }
 
     #[test]
-    fn test_detect_with_phase_offset() {
-        let scale = 4u32;
-        let small_w = 6u32;
-        let small_h = 6u32;
-        let offset = 1u32;
-        let big_w = small_w * scale + offset;
-        let big_h = small_h * scale + offset;
+    fn test_override_applies_when_detection_skipped() {
+        let config = GridDetectConfig {
+            override_size: Some(6.0),
+            override_phase: Some((1, 2)),
+            skip: true,
+            ..Default::default()
+        };
+        assert_eq!(override_grid(&config), Some(Grid::from_integer(6, (1, 2))));
+    }
 
-        let colors = [
-            Rgba([255, 0, 0, 255]),
-            Rgba([0, 255, 0, 255]),
-            Rgba([0, 0, 255, 255]),
-            Rgba([255, 255, 0, 255]),
-        ];
-
-        let mut img = RgbaImage::new(big_w, big_h);
-        for pixel in img.pixels_mut() {
-            *pixel = Rgba([128, 128, 128, 255]);
+    #[test]
+    fn test_cross_axis_harmonic_reconciliation() {
+        // True pitch 3 on both axes, but ~90% of horizontal cell PAIRS share
+        // a color, so the 6px harmonic scores within the tie factor on x and
+        // the prefer-larger rule locks onto it (the telescope failure mode).
+        // The y-axis stays uncorrelated and finds 3; reconciliation must
+        // pull x back down to agree.
+        let cells = 24u32;
+        let pitch = 3u32;
+        let size = cells * pitch;
+        let mut img = RgbaImage::new(size, size);
+        let pal = palette();
+        let mut seed = 7u32;
+        let mut cell_colors = vec![Rgba([0, 0, 0, 255]); (cells * cells) as usize];
+        for cy in 0..cells as usize {
+            for cx in 0..cells as usize {
+                let base = pal[((cx / 2) * 17 + cy * 31 + (cx / 2) * cy * 7) % pal.len()];
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let broken = (seed % 100) >= 90;
+                cell_colors[cy * cells as usize + cx] = if broken {
+                    pal[(cx * 13 + cy * 5 + 3) % pal.len()]
+                } else {
+                    base
+                };
+            }
         }
-        for sy in 0..small_h {
-            for sx in 0..small_w {
-                let color = colors[((sy * 3 + sx * 7 + sy * sx) as usize) % colors.len()];
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        let px = offset + sx * scale + dx;
-                        let py = offset + sy * scale + dy;
-                        if px < big_w && py < big_h {
-                            img.put_pixel(px, py, color);
-                        }
-                    }
-                }
+        for y in 0..size {
+            for x in 0..size {
+                let idx = (y / pitch) as usize * cells as usize + (x / pitch) as usize;
+                img.put_pixel(x, y, cell_colors[idx]);
             }
         }
 
+        let state = detect(img);
+        let grid = state
+            .grid
+            .or(state.diagnostics.grid_best_guess)
+            .expect("some guess");
+        assert!(
+            (grid.pitch_x - 3.0).abs() < 0.1,
+            "x must reconcile to the true pitch, got {}",
+            grid.pitch_x
+        );
+        assert!((grid.pitch_y - 3.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_coarsen_multiplies_detected_pitch_keeps_phase() {
+        let img = render_at_pitch(8, 4.0, 13.0, &palette());
         let config = GridDetectConfig {
-            max_candidate: 16,
+            coarsen: 2,
             ..Default::default()
         };
         let mut state = PipelineState::new(img);
         detect_grid(&mut state, &config).unwrap();
+        let grid = state.grid.expect("should detect");
+        assert_eq!(grid.pitch_x, 8.0, "detected 4.0 coarsened by 2");
+        // Phase preserved: 13 mod 4 = 1 on the fine grid, and the coarse
+        // boundaries stay a subset of the fine ones.
+        assert_eq!(grid.display_phase().0, (13.0f32 - 8.0).rem_euclid(8.0));
+        // Diagnostics keep the raw detection.
+        assert_eq!(state.diagnostics.grid_best_guess.unwrap().pitch_x, 4.0);
+    }
 
-        assert_eq!(state.grid_size, Some(4));
-        assert_eq!(state.grid_phase, Some((1, 1)));
+    #[test]
+    fn test_coarsen_applies_to_override_size_not_override_grid() {
+        let sized = GridDetectConfig {
+            override_size: Some(3.0),
+            override_phase: Some((0, 0)),
+            coarsen: 2,
+            ..Default::default()
+        };
+        assert_eq!(override_grid(&sized).unwrap().pitch_x, 6.0);
+
+        let programmatic = GridDetectConfig {
+            override_grid: Some(Grid::from_integer(3, (0, 0))),
+            coarsen: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            override_grid(&programmatic).unwrap().pitch_x,
+            3.0,
+            "programmatic grids are exact and never coarsened"
+        );
+    }
+
+    #[test]
+    fn test_low_confidence_declines_to_snap() {
+        // Uniform noise has no grid; detection must not invent one.
+        let mut img = RgbaImage::new(64, 64);
+        let mut seed = 0x12345678u32;
+        for p in img.pixels_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *p = Rgba([
+                (seed >> 8) as u8,
+                (seed >> 16) as u8,
+                (seed >> 24) as u8,
+                255,
+            ]);
+        }
+        let state = detect(img);
+        assert!(
+            state.grid.is_none(),
+            "noise must stay unsnapped (confidence {:?})",
+            state.diagnostics.grid_confidence
+        );
+        // But a best guess is still reported.
+        assert!(state.diagnostics.grid_best_guess.is_some());
     }
 }

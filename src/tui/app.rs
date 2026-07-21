@@ -6,7 +6,7 @@ use ratatui_image::protocol::StatefulProtocol;
 
 use crate::image_util::histogram::ColorHistogram;
 use crate::image_util::io::{load_image, save_image};
-use crate::pipeline::{PipelineConfig, PipelineDiagnostics, run_pipeline};
+use crate::pipeline::{run_pipeline, PipelineConfig, PipelineDiagnostics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -189,18 +189,23 @@ impl App {
                 // Build status summary
                 let grid_info = if let Some(ref diag) = self.diagnostics {
                     if let Some(conf) = diag.grid_confidence {
-                        format!("Grid: {} ({:.0}%)",
-                            self.config.grid.override_size
+                        format!(
+                            "Grid: {} ({:.0}%)",
+                            self.config
+                                .grid
+                                .override_size
                                 .map(|s| s.to_string())
                                 .unwrap_or_else(|| "auto".to_string()),
-                            conf * 100.0)
+                            conf * 100.0
+                        )
                     } else {
                         "Grid: none".to_string()
                     }
                 } else {
                     String::new()
                 };
-                self.status_message = format!("Done. {} | {} unique colors", grid_info, self.unique_colors);
+                self.status_message =
+                    format!("Done. {} | {} unique colors", grid_info, self.unique_colors);
                 self.status_level = StatusLevel::Success;
             }
             Err(e) => {
@@ -251,11 +256,25 @@ impl App {
         let id = self.settings[self.settings_selected];
         match id {
             SettingId::GridSize => {
-                const SIZES: &[Option<u32>] = &[
-                    None, Some(2), Some(3), Some(4), Some(5), Some(6),
-                    Some(7), Some(8), Some(10), Some(12), Some(16), Some(24), Some(32),
+                const SIZES: &[Option<f32>] = &[
+                    None,
+                    Some(2.0),
+                    Some(3.0),
+                    Some(4.0),
+                    Some(5.0),
+                    Some(6.0),
+                    Some(7.0),
+                    Some(8.0),
+                    Some(10.0),
+                    Some(12.0),
+                    Some(16.0),
+                    Some(24.0),
+                    Some(32.0),
                 ];
-                let current = SIZES.iter().position(|s| *s == self.config.grid.override_size).unwrap_or(0);
+                let current = SIZES
+                    .iter()
+                    .position(|s| *s == self.config.grid.override_size)
+                    .unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(SIZES.len() as i32) as usize;
                 self.config.grid.override_size = SIZES[next];
                 self.config.grid.skip = false;
@@ -268,25 +287,49 @@ impl App {
                     DownscaleMode::MajorityVote,
                     DownscaleMode::CenterPixel,
                 ];
-                let current = MODES.iter().position(|m| *m == self.config.downscale_mode).unwrap_or(0);
+                let current = MODES
+                    .iter()
+                    .position(|m| *m == self.config.downscale.mode)
+                    .unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(MODES.len() as i32) as usize;
-                self.config.downscale_mode = MODES[next];
+                self.config.downscale.mode = MODES[next];
             }
             SettingId::AaThreshold => {
                 const VALS: &[Option<f32>] = &[
-                    None, Some(0.1), Some(0.2), Some(0.3), Some(0.4), Some(0.5),
-                    Some(0.6), Some(0.7), Some(0.8), Some(0.9), Some(1.0),
+                    None,
+                    Some(0.1),
+                    Some(0.2),
+                    Some(0.3),
+                    Some(0.4),
+                    Some(0.5),
+                    Some(0.6),
+                    Some(0.7),
+                    Some(0.8),
+                    Some(0.9),
+                    Some(1.0),
                 ];
-                let current_val = if self.config.aa.skip { None } else { Some(self.config.aa.threshold) };
-                let current = VALS.iter().position(|v| match (v, &current_val) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => (*a - *b).abs() < 0.01,
-                    _ => false,
-                }).unwrap_or(0);
+                let current_val = if self.config.aa.skip {
+                    None
+                } else {
+                    Some(self.config.aa.threshold)
+                };
+                let current = VALS
+                    .iter()
+                    .position(|v| match (v, &current_val) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => (*a - *b).abs() < 0.01,
+                        _ => false,
+                    })
+                    .unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(VALS.len() as i32) as usize;
                 match VALS[next] {
-                    None => { self.config.aa.skip = true; }
-                    Some(t) => { self.config.aa.skip = false; self.config.aa.threshold = t; }
+                    None => {
+                        self.config.aa.skip = true;
+                    }
+                    Some(t) => {
+                        self.config.aa.skip = false;
+                        self.config.aa.threshold = t;
+                    }
                 }
             }
             SettingId::PaletteName => {
@@ -294,7 +337,10 @@ impl App {
                 let names: Vec<Option<&str>> = std::iter::once(None)
                     .chain(ALL_PALETTES.iter().map(|p| Some(p.slug)))
                     .collect();
-                let current = names.iter().position(|n| *n == self.config.quantize.palette_name.as_deref()).unwrap_or(0);
+                let current = names
+                    .iter()
+                    .position(|n| *n == self.config.quantize.palette_name.as_deref())
+                    .unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(names.len() as i32) as usize;
                 self.config.quantize.palette_name = names[next].map(String::from);
                 if self.config.quantize.palette_name.is_some() {
@@ -304,9 +350,19 @@ impl App {
             }
             SettingId::AutoColors => {
                 const VALS: &[Option<u32>] = &[
-                    None, Some(4), Some(8), Some(16), Some(32), Some(64), Some(128), Some(256),
+                    None,
+                    Some(4),
+                    Some(8),
+                    Some(16),
+                    Some(32),
+                    Some(64),
+                    Some(128),
+                    Some(256),
                 ];
-                let current = VALS.iter().position(|v| *v == self.config.quantize.num_colors).unwrap_or(0);
+                let current = VALS
+                    .iter()
+                    .position(|v| *v == self.config.quantize.num_colors)
+                    .unwrap_or(0);
                 let next = (current as i32 + delta).rem_euclid(VALS.len() as i32) as usize;
                 self.config.quantize.num_colors = VALS[next];
                 if self.config.quantize.num_colors.is_some() {
@@ -319,7 +375,10 @@ impl App {
             }
             SettingId::BgTolerance => {
                 const VALS: &[f32] = &[0.01, 0.02, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20];
-                let current = VALS.iter().position(|v| (*v - self.config.background.color_tolerance).abs() < 0.005).unwrap_or(3);
+                let current = VALS
+                    .iter()
+                    .position(|v| (*v - self.config.background.color_tolerance).abs() < 0.005)
+                    .unwrap_or(3);
                 let next = (current as i32 + delta).rem_euclid(VALS.len() as i32) as usize;
                 self.config.background.color_tolerance = VALS[next];
             }
@@ -331,31 +390,46 @@ impl App {
 
     pub fn setting_display(&self, id: SettingId) -> String {
         match id {
-            SettingId::GridSize => {
-                self.config.grid.override_size
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "auto".to_string())
-            }
-            SettingId::DownscaleMode => format!("{}", self.config.downscale_mode),
+            SettingId::GridSize => self
+                .config
+                .grid
+                .override_size
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "auto".to_string()),
+            SettingId::DownscaleMode => format!("{}", self.config.downscale.mode),
             SettingId::AaThreshold => {
-                if self.config.aa.skip { "off".to_string() }
-                else { format!("{:.1}", self.config.aa.threshold) }
+                if self.config.aa.skip {
+                    "off".to_string()
+                } else {
+                    format!("{:.1}", self.config.aa.threshold)
+                }
             }
-            SettingId::PaletteName => {
-                self.config.quantize.palette_name.as_deref().unwrap_or("none").to_string()
+            SettingId::PaletteName => self
+                .config
+                .quantize
+                .palette_name
+                .as_deref()
+                .unwrap_or("none")
+                .to_string(),
+            SettingId::AutoColors => self
+                .config
+                .quantize
+                .num_colors
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "off".to_string()),
+            SettingId::RemoveBg => if self.config.background.enabled {
+                "on"
+            } else {
+                "off"
             }
-            SettingId::AutoColors => {
-                self.config.quantize.num_colors
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "off".to_string())
-            }
-            SettingId::RemoveBg => {
-                if self.config.background.enabled { "on" } else { "off" }.to_string()
-            }
+            .to_string(),
             SettingId::BgTolerance => format!("{:.2}", self.config.background.color_tolerance),
-            SettingId::FloodFill => {
-                if self.config.background.flood_fill { "on" } else { "off" }.to_string()
+            SettingId::FloodFill => if self.config.background.flood_fill {
+                "on"
+            } else {
+                "off"
             }
+            .to_string(),
         }
     }
 
@@ -387,19 +461,34 @@ impl App {
 
     pub fn is_setting_changed(&self, id: SettingId) -> bool {
         match id {
-            SettingId::GridSize => self.config.grid.override_size != self.initial_config.grid.override_size,
-            SettingId::DownscaleMode => self.config.downscale_mode != self.initial_config.downscale_mode,
+            SettingId::GridSize => {
+                self.config.grid.override_size != self.initial_config.grid.override_size
+            }
+            SettingId::DownscaleMode => {
+                self.config.downscale.mode != self.initial_config.downscale.mode
+            }
             SettingId::AaThreshold => {
                 self.config.aa.skip != self.initial_config.aa.skip
                     || (self.config.aa.threshold - self.initial_config.aa.threshold).abs() > 0.001
             }
-            SettingId::PaletteName => self.config.quantize.palette_name != self.initial_config.quantize.palette_name,
-            SettingId::AutoColors => self.config.quantize.num_colors != self.initial_config.quantize.num_colors,
-            SettingId::RemoveBg => self.config.background.enabled != self.initial_config.background.enabled,
-            SettingId::BgTolerance => {
-                (self.config.background.color_tolerance - self.initial_config.background.color_tolerance).abs() > 0.001
+            SettingId::PaletteName => {
+                self.config.quantize.palette_name != self.initial_config.quantize.palette_name
             }
-            SettingId::FloodFill => self.config.background.flood_fill != self.initial_config.background.flood_fill,
+            SettingId::AutoColors => {
+                self.config.quantize.num_colors != self.initial_config.quantize.num_colors
+            }
+            SettingId::RemoveBg => {
+                self.config.background.enabled != self.initial_config.background.enabled
+            }
+            SettingId::BgTolerance => {
+                (self.config.background.color_tolerance
+                    - self.initial_config.background.color_tolerance)
+                    .abs()
+                    > 0.001
+            }
+            SettingId::FloodFill => {
+                self.config.background.flood_fill != self.initial_config.background.flood_fill
+            }
         }
     }
 }

@@ -48,7 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(4), // Header: title + tabs
-            Constraint::Min(6),   // Content
+            Constraint::Min(6),    // Content
             Constraint::Length(1), // Status
             Constraint::Length(1), // Keybindings
         ])
@@ -91,7 +91,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     // Title line
     let title = Line::from(vec![
         Span::styled(
-            " normalize-pixelart",
+            " pixfix",
             Style::default()
                 .fg(theme::LAVENDER)
                 .add_modifier(Modifier::BOLD),
@@ -144,7 +144,10 @@ fn draw_preview_tab(frame: &mut Frame, app: &mut App, area: Rect) {
     let left_block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::SURFACE2))
-        .title(Span::styled(" Original ", Style::default().fg(theme::SUBTEXT1)));
+        .title(Span::styled(
+            " Original ",
+            Style::default().fg(theme::SUBTEXT1),
+        ));
     let left_inner = left_block.inner(columns[0]);
     frame.render_widget(left_block, columns[0]);
 
@@ -185,10 +188,7 @@ fn draw_welcome_screen(frame: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines = vec![
-        Line::from(""),
-        Line::from(""),
-    ];
+    let mut lines = vec![Line::from(""), Line::from("")];
 
     // ASCII art logo
     for art_line in &LOGO_ART {
@@ -201,7 +201,7 @@ fn draw_welcome_screen(frame: &mut Frame, area: Rect) {
     lines.extend([
         Line::from(""),
         Line::from(Span::styled(
-            "normalize-pixelart",
+            "pixfix",
             Style::default()
                 .fg(theme::LAVENDER)
                 .add_modifier(Modifier::BOLD),
@@ -225,7 +225,7 @@ fn draw_welcome_screen(frame: &mut Frame, area: Rect) {
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "or run: normalize-pixelart tui <path>",
+            "or run: pixfix tui <path>",
             Style::default().fg(theme::OVERLAY0),
         )),
     ]);
@@ -252,7 +252,9 @@ fn draw_settings_panel(frame: &mut Frame, app: &App, area: Rect) {
         .border_style(Style::default().fg(theme::SURFACE2))
         .title(Span::styled(
             " Settings ",
-            Style::default().fg(theme::PEACH).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::PEACH)
+                .add_modifier(Modifier::BOLD),
         ))
         .style(Style::default().bg(theme::BASE));
     let inner = block.inner(area);
@@ -306,11 +308,13 @@ fn draw_settings_panel(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(arrows, Style::default().fg(theme::OVERLAY0)),
             Span::styled(
                 format!("{:^10}", value),
-                Style::default().fg(value_color).add_modifier(if is_selected {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
+                Style::default()
+                    .fg(value_color)
+                    .add_modifier(if is_selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
             ),
             Span::styled(arrows_r, Style::default().fg(theme::OVERLAY0)),
         ]);
@@ -393,7 +397,9 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
         .border_style(Style::default().fg(theme::SURFACE2))
         .title(Span::styled(
             " Grid Detection ",
-            Style::default().fg(theme::TEAL).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::TEAL)
+                .add_modifier(Modifier::BOLD),
         ))
         .style(Style::default().bg(theme::BASE));
     let inner = block.inner(area);
@@ -406,7 +412,7 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
 
-    if diag.grid_variance_scores.is_empty() {
+    if diag.grid_scores.is_empty() {
         let p = Paragraph::new("Grid detection was skipped")
             .style(Style::default().fg(theme::OVERLAY0));
         frame.render_widget(p, inner);
@@ -414,21 +420,26 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     let max_score = diag
-        .grid_variance_scores
+        .grid_scores
         .iter()
         .map(|(_, s)| *s)
         .fold(0.0f32, f32::max);
     let best_size = diag
-        .grid_variance_scores
+        .grid_scores
         .iter()
-        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(s, _)| *s);
 
     let bar_width = inner.width.saturating_sub(16) as f32;
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(""));
-    for &(size, score) in &diag.grid_variance_scores {
+    for &(size, score) in &diag.grid_scores {
+        let size_label = if size.fract() == 0.0 {
+            format!("{}", size as u32)
+        } else {
+            format!("{:.2}", size)
+        };
         let fill = if max_score > 0.0 {
             ((score / max_score) * bar_width) as usize
         } else {
@@ -447,7 +458,7 @@ fn draw_grid_scores(frame: &mut Frame, app: &App, area: Rect) {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("  {:>2}: ", size),
+                format!("  {:>5}: ", size_label),
                 Style::default().fg(theme::SUBTEXT1),
             ),
             Span::styled(bar, Style::default().fg(bar_color)),
@@ -482,7 +493,9 @@ fn draw_color_histogram(frame: &mut Frame, app: &App, area: Rect) {
         .border_style(Style::default().fg(theme::SURFACE2))
         .title(Span::styled(
             title,
-            Style::default().fg(theme::PEACH).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::PEACH)
+                .add_modifier(Modifier::BOLD),
         ))
         .style(Style::default().bg(theme::BASE));
     let inner = block.inner(area);
@@ -528,20 +541,12 @@ fn draw_color_histogram(frame: &mut Frame, app: &App, area: Rect) {
             ),
         ]));
         if let Some(ref diag) = app.diagnostics {
-            if let Some(best) = diag
-                .grid_variance_scores
-                .iter()
-                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            {
-                if best.0 > 1 {
-                    lines.push(Line::from(vec![
-                        Span::styled("  Logical: ", Style::default().fg(theme::SUBTEXT1)),
-                        Span::styled(
-                            format!("{}x{}", img.width() / best.0, img.height() / best.0),
-                            Style::default().fg(theme::TEAL),
-                        ),
-                    ]));
-                }
+            if let Some(grid) = diag.grid_best_guess {
+                let (lw, lh) = grid.logical_size(img.width(), img.height());
+                lines.push(Line::from(vec![
+                    Span::styled("  Logical: ", Style::default().fg(theme::SUBTEXT1)),
+                    Span::styled(format!("{}x{}", lw, lh), Style::default().fg(theme::TEAL)),
+                ]));
             }
         }
     }
@@ -593,11 +598,7 @@ fn draw_keybindings(frame: &mut Frame, app: &App, area: Rect) {
             ("\u{2190}\u{2192}/hl", "Adjust"),
             ("r", "Reset"),
         ],
-        Tab::Diagnostics => &[
-            ("q", "Quit"),
-            ("Tab", "Next"),
-            ("Space", "Process"),
-        ],
+        Tab::Diagnostics => &[("q", "Quit"), ("Tab", "Next"), ("Space", "Process")],
     };
 
     let mut spans: Vec<Span> = vec![Span::raw(" ")];
@@ -672,17 +673,15 @@ fn draw_text_input(frame: &mut Frame, app: &App) {
             Constraint::Length(1), // Hint
             Constraint::Length(1), // Spacer
             Constraint::Length(1), // Input
-            Constraint::Min(0),   // Remaining
+            Constraint::Min(0),    // Remaining
         ])
         .split(inner);
 
     // Hint line
-    let hint = Paragraph::new(Line::from(vec![
-        Span::styled(
-            "Enter path (~ expands to home dir):",
-            Style::default().fg(theme::OVERLAY0),
-        ),
-    ]));
+    let hint = Paragraph::new(Line::from(vec![Span::styled(
+        "Enter path (~ expands to home dir):",
+        Style::default().fg(theme::OVERLAY0),
+    )]));
     frame.render_widget(hint, rows[0]);
 
     // Input with cursor

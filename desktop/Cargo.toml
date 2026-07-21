@@ -1,0 +1,19 @@
+[package]
+name = "pixfix-desktop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Desktop pixel art normalizer — Tauri frontend for pixfix"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pixfix = { path = ".." }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+image = { workspace = true, features = ["gif"] }
+parking_lot = "0.12"

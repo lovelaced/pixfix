@@ -1,0 +1,16 @@
+{
+  "name": "pixfix-wasm",
+  "description": "Browser bindings for the pixfix pipeline (docs-site demo)",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "pixfix_wasm_bg.wasm",
+    "pixfix_wasm.js",
+    "pixfix_wasm.d.ts"
+  ],
+  "module": "pixfix_wasm.js",
+  "types": "pixfix_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

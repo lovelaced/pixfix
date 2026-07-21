@@ -1,7 +1,7 @@
 use image::{Rgba, RgbaImage};
 
 /// The 8 directions for 8-connected neighborhood.
-const OFFSETS: [(i32, i32); 8] = [
+pub const OFFSETS: [(i32, i32); 8] = [
     (-1, -1),
     (0, -1),
     (1, -1),
@@ -36,7 +36,7 @@ pub fn neighbor_colors(image: &RgbaImage, x: u32, y: u32) -> Vec<(Rgba<u8>, u32)
         }
     }
 
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     counts.into_iter().map(|(c, n)| (Rgba(c), n)).collect()
 }
 

@@ -12,11 +12,12 @@
 **Clean up AI-generated pixel art.**<br>
 Snap to grid. Remove AA fuzz. Reduce to a palette. Remove backgrounds.
 
-[![CI](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml/badge.svg)](https://github.com/lovelaced/normalize-pixelart/actions/workflows/ci.yml)
+[![CI](https://github.com/lovelaced/pixfix/actions/workflows/ci.yml/badge.svg)](https://github.com/lovelaced/pixfix/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/lovelaced/pixfix/branch/master/graph/badge.svg)](https://codecov.io/gh/lovelaced/pixfix)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/lovelaced/normalize-pixelart?include_prereleases&label=release)](https://github.com/lovelaced/normalize-pixelart/releases)
+[![Release](https://img.shields.io/github/v/release/lovelaced/pixfix?include_prereleases&label=release)](https://github.com/lovelaced/pixfix/releases)
 
-[Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
+[Docs](https://lovelaced.github.io/pixfix/) (with an in-browser demo) · [Download](#install) · [Features](#features) · [CLI Reference](#cli-reference) · [How It Works](#how-it-works)
 
 </div>
 
@@ -85,10 +86,10 @@ Download the latest release for your platform:
 
 | Platform | Download |
 |:---------|:---------|
-| **macOS** (Apple Silicon) | [`.dmg`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **macOS** (Intel) | [`.dmg`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **Windows** | [`.msi`](https://github.com/lovelaced/normalize-pixelart/releases/latest) · [`.exe` installer](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
-| **Linux** | [`.deb`](https://github.com/lovelaced/normalize-pixelart/releases/latest) · [`.AppImage`](https://github.com/lovelaced/normalize-pixelart/releases/latest) |
+| **macOS** (Apple Silicon) | [`.dmg`](https://github.com/lovelaced/pixfix/releases/latest) |
+| **macOS** (Intel) | [`.dmg`](https://github.com/lovelaced/pixfix/releases/latest) |
+| **Windows** | [`.msi`](https://github.com/lovelaced/pixfix/releases/latest) · [`.exe` installer](https://github.com/lovelaced/pixfix/releases/latest) |
+| **Linux** | [`.deb`](https://github.com/lovelaced/pixfix/releases/latest) · [`.AppImage`](https://github.com/lovelaced/pixfix/releases/latest) |
 
 </div>
 
@@ -96,14 +97,14 @@ Download the latest release for your platform:
 
 ```bash
 # From source (requires Rust 1.70+)
-git clone https://github.com/lovelaced/normalize-pixelart.git
-cd normalize-pixelart
+git clone https://github.com/lovelaced/pixfix.git
+cd pixfix
 cargo build --release
 
-# Binary at target/release/normalize-pixelart
+# Binary at target/release/pixfix
 ```
 
-Pre-built CLI binaries for all platforms are also available on the [Releases](https://github.com/lovelaced/normalize-pixelart/releases) page.
+Pre-built CLI binaries for all platforms are also available on the [Releases](https://github.com/lovelaced/pixfix/releases) page.
 
 ---
 
@@ -136,22 +137,28 @@ Pre-built CLI binaries for all platforms are also available on the [Releases](ht
 
 ```bash
 # Auto-detect grid, normalize
-normalize-pixelart process input.png output.png
+pixfix process input.png output.png
 
 # Force grid size, snap to PICO-8 palette
-normalize-pixelart process input.png output.png --grid-size 4 --palette pico-8
+pixfix process input.png output.png --grid-size 4 --palette pico-8
 
 # Remove background
-normalize-pixelart process input.png output.png --grid-size 4 --remove-bg
+pixfix process input.png output.png --grid-size 4 --remove-bg
+
+# Chroma key: make a color transparent everywhere (green-screen style)
+pixfix process input.png output.png --chroma-key 00FF00
+
+# Inspect without writing anything
+pixfix analyze input.png --json
 
 # Batch process a folder
-normalize-pixelart batch sprites/ output/ --grid-size 4 --palette sweetie-16
+pixfix batch sprites/ output/ --grid-size 4 --palette sweetie-16
 
 # Auto-split an AI sprite sheet
-normalize-pixelart sheet ai_sheet.png --output-dir sprites/
+pixfix sheet ai_sheet.png --output-dir sprites/
 
 # Interactive terminal editor (Sixel/halfblock preview)
-normalize-pixelart tui input.png
+pixfix tui input.png
 ```
 
 ---
@@ -225,13 +232,25 @@ For each pixel, examines its 8-connected neighbors. If the pixel lies "between" 
 
 ## CLI Reference
 
+`-h` shows a curated set of flags — the ones that change results, like
+`--grid-size` and `--coarsen`. Tuning flags for detection thresholds and
+edge cases only appear in `--help`, which is always complete.
+
 ### `process` — Normalize a single image
 
 ```
-normalize-pixelart process [OPTIONS] <INPUT> [OUTPUT]
+pixfix process [OPTIONS] <INPUT> [OUTPUT]
 ```
 
 Output defaults to `<input>_normalized.png`.
+
+**Animated GIFs.** A GIF with more than one frame is normalized as one
+animation, not as independent images: the grid is detected once on the first
+frame, the background color is resolved once, and a single palette is
+extracted from all frames together, so nothing drifts or flickers between
+frames. Each frame is then snapped with those shared settings. Per-frame
+timing is preserved and the output is always an animated GIF
+(`<input>_normalized.gif`). Static GIFs take the normal single-image path.
 
 <details>
 <summary><strong>All options</strong></summary>
@@ -241,10 +260,29 @@ Output defaults to `<input>_normalized.png`.
 
 | Flag | Description |
 |------|-------------|
-| `--grid-size <N>` | Override auto-detected grid size |
-| `--grid-phase <X,Y>` | Override grid phase offset |
+| `--grid-size <N>` | Override auto-detected grid size (fractional values like `10.667` work) |
+| `--grid-phase <X,Y>` | Override grid phase offset (requires `--grid-size`) |
 | `--no-grid-detect` | Skip grid detection (requires `--grid-size`) |
-| `--max-grid-candidate <N>` | Max grid size to test (default: 32) |
+| `--max-grid-candidate <N>` | Max pitch to test (default: scales with image size) |
+| `--coarsen <N>` | Multiply the final grid pitch by an integer (see below) |
+| `--min-confidence <0-1>` | Detection confidence floor (default: 0.35); below it the pipeline declines to snap and reports its best guess. Lower it for heavily anti-aliased images |
+
+**`--coarsen`, exactly:** detection finds the *render quantum* — the grid the
+generator physically painted on (often ~2px at 1024). The intended *artistic*
+resolution is usually a multiple of that: a 1024px image at 2px pitch is a
+512x512 sprite, nothing like 16-bit-era art, while `--coarsen 2` snaps the
+same image at 4px for an honest 256x256. The multiplier applies to the
+auto-detected pitch or to `--grid-size` (so `--grid-size 2.714 --coarsen 2`
+snaps at 5.428); phase is preserved, so coarse blocks stay aligned with the
+fine grid; it does nothing when detection declines (there is no pitch to
+multiply); and reported grid values (`--json` included) show the multiplied
+pitch, while `grid_best_guess` diagnostics keep the raw detection.
+
+Detection handles fractional pitch — AI upscales often render, say, 48 cells
+across 512px (10.667px per cell), and the comb search finds that directly.
+When confidence is too low to trust, the pipeline reports its best guess and
+leaves the image unsnapped instead of inventing a grid; pass `--grid-size`
+to force one.
 
 **Downscale**
 
@@ -264,6 +302,18 @@ Output defaults to `<input>_normalized.png`.
 | `--lospec <SLUG>` | Fetch palette from [Lospec](https://lospec.com) by slug |
 | `--colors <N>` | Auto-extract N colors via k-means |
 | `--no-quantize` | Skip quantization |
+| `--seed <N>` | RNG seed — same input and seed always produce identical bytes |
+| `--flatten-dither` | Turn off dither preservation (detected dither pairs are normally pinned so quantization can't flatten them) |
+
+The palette source flags are mutually exclusive. Extracted palettes use each
+cluster's most representative real color, never invented averages.
+
+**Anti-aliasing**
+
+| Flag | Description |
+|------|-------------|
+| `--aa-threshold <0-1>` | Enable AA removal; higher = more aggressive (off by default) |
+| `--aa-passes <N>` | Max removal passes for wide AA ramps (default: 3) |
 
 **Background**
 
@@ -274,30 +324,63 @@ Output defaults to `<input>_normalized.png`.
 | `--bg-threshold <0-1>` | Border detection threshold (default: 0.4) |
 | `--bg-tolerance <N>` | Color tolerance in OKLAB (default: 0.05) |
 | `--no-flood-fill` | Global replacement instead of flood-fill |
+| `--chroma-key <HEX>` | Green-screen removal: this color becomes transparent everywhere, interior regions included; repeat for multiple keys, combinable with `--remove-bg` |
+| `--chroma-tolerance <N>` | Chroma key match tolerance in OKLAB (default: 0.05) |
 
 **Output**
 
 | Flag | Description |
 |------|-------------|
-| `--target-width <N>` | Output width |
-| `--target-height <N>` | Output height |
-| `--aa-threshold <0-1>` | Enable AA removal (off by default) |
-| `--overwrite` | Overwrite existing output |
+| `--target-width <N>` / `--target-height <N>` | Explicit output size |
+| `--logical-size` | Reduced modes: emit the true logical resolution instead of the default crisp integer re-upscale |
+| `--keep-alpha` | Preserve per-pixel alpha instead of binarizing blocks to opaque/transparent |
+| `--output-format <png\|webp\|bmp\|gif>` | Output encoding; also sets the derived extension (default: png; animated inputs always produce gif) |
+| `--overwrite` / `--no-overwrite` | Overwrite policy (no-clobber by default) |
+| `--debug-overlay <PATH>` | Also write a diagnostic PNG: source dimmed, blocks tinted red by how contested their color vote was — a wrong pitch or phase lights up instantly |
+
+Derived output names always get the output format's extension — a `.jpg`
+input produces `_normalized.png`. Pass `-` as input to read from stdin, or as
+output to write PNG to stdout for piping.
 
 </details>
+
+### `analyze` — Inspect without writing
+
+```bash
+pixfix analyze input.png --json
+```
+
+Runs grid detection, background detection, and color counting with zero
+writes — pitch, phase, confidence, logical size, unique colors, detected
+background. When a grid is found it also probes snapping at 1x/2x/4x of the
+detected pitch and reports contested-block rates per factor, suggesting a
+`--coarsen` value when the content reads cleanly at a coarser artistic
+resolution. Add `--sheet` to preview the auto-split sprite count. Ideal for
+scripts and agents that want to look before they process.
 
 ### `batch` — Process multiple images
 
 ```
-normalize-pixelart batch [OPTIONS] <INPUT> <OUTPUT_DIR>
+pixfix batch [OPTIONS] <INPUT> <OUTPUT_DIR>
 ```
 
-`INPUT` can be a directory or glob pattern. All `process` flags available.
+`INPUT` can be a directory or glob pattern (extensions match
+case-insensitively). Pipeline flags from `process` apply; `--target-width`/
+`--target-height` are per-image and not available in batch.
+
+| Flag | Description |
+|------|-------------|
+| `--suffix <S>` | Output name suffix (default: `_normalized`; `''` for none) |
+| `--preserve-dirs` | Recreate the input directory structure (recursive globs that would collide are rejected otherwise) |
+| `--output-format <F>` | Output encoding for every file |
+
+One bad file never aborts the run; every file's outcome is itemized, and a
+partial failure exits with code 6.
 
 ### `sheet` — Sprite sheet processing
 
 ```
-normalize-pixelart sheet [OPTIONS] <INPUT> [OUTPUT]
+pixfix sheet [OPTIONS] <INPUT> [OUTPUT]
 ```
 
 **Fixed grid** — specify `--tile-width` and `--tile-height` for known layouts.
@@ -323,24 +406,62 @@ normalize-pixelart sheet [OPTIONS] <INPUT> [OUTPUT]
 ### `tui` — Interactive terminal editor
 
 ```bash
-normalize-pixelart tui [INPUT]
+pixfix tui [INPUT]
 ```
 
-Terminal UI with live image preview (Sixel/halfblock). Requires the `tui` feature (default).
+Terminal UI with live image preview (Sixel/halfblock). Requires building with
+the `tui` feature (`cargo install --features tui`); it is not in the default
+feature set.
 
 ### `palette` — Palette utilities
 
 ```bash
-normalize-pixelart palette list                        # Show built-in palettes
-normalize-pixelart palette fetch endesga-32            # Download from Lospec
-normalize-pixelart palette extract input.png -o p.hex  # Extract from image
+pixfix palette list                        # Show built-in palettes
+pixfix palette fetch endesga-32            # Download from Lospec
+pixfix palette extract input.png -o p.hex  # Extract from image
 ```
+
+Fetched palettes are cached in the platform cache directory; `--refresh`
+bypasses the cache.
+
+---
+
+## Scripting and agents
+
+Every command takes a global `--json` flag that emits exactly one JSON
+document on stdout (stable schema, fields always present); logs and progress
+stay on stderr, as NDJSON events in JSON mode. `--quiet` silences everything
+except errors. Results are deterministic: the same input and `--seed`
+produce identical bytes.
+
+For language models there's a plain-text version of the whole manual:
+[llms.txt](https://lovelaced.github.io/pixfix/llms.txt) and
+[llms-full.txt](https://lovelaced.github.io/pixfix/llms-full.txt).
+
+```bash
+pixfix analyze sprite.png --json | jq .grid.pitch_x
+pixfix process sprite.png out.png --json | jq .colors_after
+```
+
+Exit codes:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success |
+| 2 | Usage or config error |
+| 3 | Input could not be read |
+| 4 | Processing failed |
+| 5 | Output already exists (pass `--overwrite`) |
+| 6 | Batch finished with some files failed |
 
 ---
 
 ## Config File
 
-Save settings in `.normalize-pixelart.toml` — CLI arguments override config values.
+Save settings in `.pixfix.toml` — CLI arguments override config
+values, which override the built-in defaults. An explicit `--config` path
+that doesn't exist is an error; `--no-config` ignores config files entirely
+(useful for scripted runs in arbitrary directories).
 
 <details>
 <summary><strong>Example config</strong></summary>

@@ -10,9 +10,15 @@ pub struct ColorHistogram {
 impl ColorHistogram {
     /// Build a histogram from all pixels in an image.
     pub fn from_image(image: &RgbaImage) -> Self {
+        Self::from_pixels(image.pixels().map(|p| p.0))
+    }
+
+    /// Build a histogram from an arbitrary pixel iterator (e.g. border
+    /// pixels only).
+    pub fn from_pixels<I: IntoIterator<Item = [u8; 4]>>(pixels: I) -> Self {
         let mut counts = HashMap::new();
-        for pixel in image.pixels() {
-            *counts.entry(pixel.0).or_insert(0) += 1;
+        for pixel in pixels {
+            *counts.entry(pixel).or_insert(0) += 1;
         }
         Self { counts }
     }
@@ -50,8 +56,31 @@ impl ColorHistogram {
             .iter()
             .map(|(color, count)| (Rgba(*color), *count))
             .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        entries.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
         entries.truncate(n);
+        entries
+    }
+
+    /// All (color, count) entries in a deterministic order: count descending,
+    /// then RGBA bytes ascending. Every consumer that feeds clustering MUST
+    /// use this (HashMap iteration order would make results run-dependent).
+    pub fn sorted_entries(&self) -> Vec<([u8; 4], u32)> {
+        let mut entries: Vec<_> = self.counts.iter().map(|(&c, &n)| (c, n)).collect();
+        entries.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
+        entries
+    }
+
+    /// Opaque entries merged by RGB (alpha stripped, alpha-0 pixels
+    /// excluded), in the same deterministic order.
+    pub fn opaque_rgb_counts(&self) -> Vec<([u8; 3], u32)> {
+        let mut merged: HashMap<[u8; 3], u32> = HashMap::new();
+        for (&color, &count) in &self.counts {
+            if color[3] > 0 {
+                *merged.entry([color[0], color[1], color[2]]).or_insert(0) += count;
+            }
+        }
+        let mut entries: Vec<_> = merged.into_iter().collect();
+        entries.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
         entries
     }
 

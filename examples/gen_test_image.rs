@@ -90,7 +90,10 @@ fn main() {
     }
 
     img.save("test_images/synthetic_ai_sprite.png").unwrap();
-    println!("Generated test_images/synthetic_ai_sprite.png ({}x{})", big_w, big_h);
+    println!(
+        "Generated test_images/synthetic_ai_sprite.png ({}x{})",
+        big_w, big_h
+    );
 
     // Also save the "ground truth" clean version
     let mut clean = RgbaImage::new(small_w, small_h);
@@ -100,5 +103,8 @@ fn main() {
         }
     }
     clean.save("test_images/ground_truth.png").unwrap();
-    println!("Generated test_images/ground_truth.png ({}x{})", small_w, small_h);
+    println!(
+        "Generated test_images/ground_truth.png ({}x{})",
+        small_w, small_h
+    );
 }

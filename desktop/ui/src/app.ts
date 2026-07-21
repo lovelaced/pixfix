@@ -44,8 +44,10 @@ interface ImageInfo {
   width: number;
   height: number;
   gridSize: number | null;
+  gridPitchY: number | null;
   gridConfidence: number | null;
   uniqueColors: number;
+  lowConfidenceBlocks: number | null;
   gridScores: [number, number][];
   histogram: ColorEntry[];
 }
@@ -54,8 +56,10 @@ interface ProcessResult {
   width: number;
   height: number;
   gridSize: number | null;
+  gridPitchY: number | null;
   gridConfidence: number | null;
   uniqueColors: number;
+  lowConfidenceBlocks: number | null;
   gridScores: [number, number][];
   histogram: ColorEntry[];
 }
@@ -86,6 +90,8 @@ interface ProcessConfig {
   gridPhaseX: number | null;
   gridPhaseY: number | null;
   maxGridCandidate: number | null;
+  coarsen: number | null;
+  minConfidence: number | null;
   noGridDetect: boolean;
   downscaleMode: string;
   aaThreshold: number | null;
@@ -98,6 +104,7 @@ interface ProcessConfig {
   borderThreshold: number | null;
   bgTolerance: number;
   floodFill: boolean;
+  chromaKey: string | null;
   outputScale: number | null;
   outputWidth: number | null;
   outputHeight: number | null;
@@ -112,6 +119,8 @@ interface AppConfig {
   gridPhaseX: number | null;
   gridPhaseY: number | null;
   maxGridCandidate: number;
+  coarsen: number | null;
+  minConfidence: number | null;
   noGridDetect: boolean;
   downscaleMode: string;
   aaThreshold: number | null;
@@ -125,6 +134,7 @@ interface AppConfig {
   borderThreshold: number | null;
   bgTolerance: number;
   floodFill: boolean;
+  chromaKey: string | null;
   outputScale: number | null;
   outputWidth: number | null;
   outputHeight: number | null;
@@ -136,6 +146,7 @@ interface AppState {
   imagePath: string | null;
   imageInfo: ImageInfo | null;
   settingsFocusIndex: number;
+  showAdvanced: boolean;
   processing: boolean;
   palettes: PaletteInfo[];
   paletteIndex: number;
@@ -184,6 +195,7 @@ const state: AppState = {
   imagePath: null,
   imageInfo: null,
   settingsFocusIndex: 0,
+  showAdvanced: false,
   processing: false,
   palettes: [],
   paletteIndex: 0,
@@ -192,6 +204,8 @@ const state: AppState = {
     gridPhaseX: null,
     gridPhaseY: null,
     maxGridCandidate: 32,
+    coarsen: null,
+    minConfidence: null,
     noGridDetect: false,
     downscaleMode: 'snap',
     aaThreshold: null,
@@ -202,6 +216,7 @@ const state: AppState = {
     noQuantize: false,
     removeBg: false,
     bgColor: null,
+    chromaKey: null,
     borderThreshold: null,
     bgTolerance: 0.05,
     floodFill: true,
@@ -254,11 +269,13 @@ const DOWNSCALE_MODES = ['snap', 'center-weighted', 'majority-vote', 'center-pix
 interface SettingSection {
   section: string;
   key?: undefined;
+  advanced?: undefined;
 }
 
 interface SettingRow {
   section?: undefined;
   key: string;
+  advanced?: boolean;
   label: string;
   value: string;
   help: string;
@@ -267,7 +284,7 @@ interface SettingRow {
 
 type SettingEntry = SettingSection | SettingRow;
 
-function getSettings(): SettingEntry[] {
+function getAllSettings(): SettingEntry[] {
   const c = state.config;
   return [
     { section: 'Grid Detection' },
@@ -278,25 +295,37 @@ function getSettings(): SettingEntry[] {
       changed: c.gridSize !== null,
     },
     {
-      key: 'gridPhaseX', label: 'Phase X',
+      advanced: true, key: 'gridPhaseX', label: 'Phase X',
       value: c.gridPhaseX === null ? 'auto' : String(c.gridPhaseX),
       help: 'Override the X offset of the grid alignment. Usually auto-detected.',
       changed: c.gridPhaseX !== null,
     },
     {
-      key: 'gridPhaseY', label: 'Phase Y',
+      advanced: true, key: 'gridPhaseY', label: 'Phase Y',
       value: c.gridPhaseY === null ? 'auto' : String(c.gridPhaseY),
       help: 'Override the Y offset of the grid alignment. Usually auto-detected.',
       changed: c.gridPhaseY !== null,
     },
     {
-      key: 'noGridDetect', label: 'Skip Grid',
+      advanced: true, key: 'noGridDetect', label: 'Skip Grid',
       value: c.noGridDetect ? 'on' : 'off',
       help: 'Skip grid detection entirely. Useful if your image is already at logical resolution.',
       changed: c.noGridDetect,
     },
     {
-      key: 'maxGridCandidate', label: 'Max Grid',
+      key: 'coarsen', label: 'Coarsen',
+      value: c.coarsen === null ? 'off' : c.coarsen + 'x',
+      help: 'Multiply the final grid pitch by an integer. Detection finds the grid the generator rendered on; the intended pixel-art resolution is often 2x or more coarser. Phase is preserved.',
+      changed: c.coarsen !== null,
+    },
+    {
+      advanced: true, key: 'minConfidence', label: 'Min Confidence',
+      value: c.minConfidence === null ? '0.35' : c.minConfidence.toFixed(2),
+      help: 'Confidence floor below which grid detection declines to snap (0.0–1.0, default 0.35). Lower it to accept shakier grids on heavily anti-aliased images.',
+      changed: c.minConfidence !== null,
+    },
+    {
+      advanced: true, key: 'maxGridCandidate', label: 'Max Grid',
       value: String(c.maxGridCandidate),
       help: 'Maximum grid size to test during auto-detection (default: 32).',
       changed: c.maxGridCandidate !== 32,
@@ -359,22 +388,28 @@ function getSettings(): SettingEntry[] {
       changed: c.bgColor !== null,
     },
     {
-      key: 'borderThreshold', label: 'Border Thresh',
+      advanced: true, key: 'borderThreshold', label: 'Border Thresh',
       value: c.borderThreshold === null ? '0.40' : c.borderThreshold.toFixed(2),
       help: 'Fraction of border pixels that must match for auto-detection (0.0\u20131.0, default: 0.40).',
       changed: c.borderThreshold !== null,
     },
     {
-      key: 'bgTolerance', label: 'BG Tolerance',
+      advanced: true, key: 'bgTolerance', label: 'BG Tolerance',
       value: c.bgTolerance.toFixed(2),
       help: 'How different a pixel can be from the background color and still count as background. Higher = more aggressive.',
       changed: c.bgTolerance !== 0.05,
     },
     {
-      key: 'floodFill', label: 'Flood Fill',
+      advanced: true, key: 'floodFill', label: 'Flood Fill',
       value: c.floodFill ? 'on' : 'off',
       help: 'On: only remove connected background from edges. Off: remove matching color everywhere.',
       changed: !c.floodFill,
+    },
+    {
+      key: 'chromaKey', label: 'Chroma Key',
+      value: c.chromaKey === null ? 'off' : c.chromaKey,
+      help: 'Green-screen style removal: these colors become transparent everywhere in the image, independent of background detection. Comma-separate multiple keys (#FF00FF, #00FF00).',
+      changed: c.chromaKey !== null,
     },
     { section: 'Output' },
     {
@@ -384,18 +419,43 @@ function getSettings(): SettingEntry[] {
       changed: c.outputScale !== null,
     },
     {
-      key: 'outputWidth', label: 'Width',
+      advanced: true, key: 'outputWidth', label: 'Width',
       value: c.outputWidth === null ? 'auto' : String(c.outputWidth),
       help: 'Explicit output width in pixels. Overrides scale.',
       changed: c.outputWidth !== null,
     },
     {
-      key: 'outputHeight', label: 'Height',
+      advanced: true, key: 'outputHeight', label: 'Height',
       value: c.outputHeight === null ? 'auto' : String(c.outputHeight),
       help: 'Explicit output height in pixels. Overrides scale.',
       changed: c.outputHeight !== null,
     },
   ];
+}
+
+// Curated view: auto-detected tuning settings collapse into a bottom
+// "Advanced" section (mirrors the CLI's short -h vs full --help split).
+function getSettings(): SettingEntry[] {
+  const entries = getAllSettings();
+  const advanced = entries.filter((s): s is SettingRow => !s.section && !!s.advanced);
+  const tuned = advanced.filter((s) => s.changed).length;
+  const out: SettingEntry[] = entries.filter((s) => s.section || !s.advanced);
+  out.push({ section: 'Advanced' });
+  out.push({
+    key: 'showAdvanced', label: 'Tuning',
+    value: state.showAdvanced ? 'hide' : tuned > 0 ? `show (${tuned} tuned)` : 'show',
+    help: 'Grid phase, confidence floor, detection limits, background thresholds, and exact output size. Auto-detection handles these for most images.',
+    changed: !state.showAdvanced && tuned > 0,
+  });
+  if (state.showAdvanced) out.push(...advanced);
+  return out;
+}
+
+function toggleAdvanced(): void {
+  state.showAdvanced = !state.showAdvanced;
+  const idx = getSettingRows().findIndex((r) => r.key === 'showAdvanced');
+  if (idx >= 0) state.settingsFocusIndex = idx;
+  renderSettings();
 }
 
 function getSettingRows(): SettingRow[] {
@@ -633,7 +693,7 @@ const SELECT_SETTINGS = ['downscaleMode', 'paletteName'];
 // Settings that are boolean toggles
 const BOOLEAN_SETTINGS = ['removeBg', 'floodFill', 'noGridDetect', 'noQuantize'];
 // Settings that require Enter-to-edit (text/numeric input)
-const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
+const INPUT_SETTINGS = ['gridSize', 'gridPhaseX', 'gridPhaseY', 'maxGridCandidate', 'coarsen', 'minConfidence', 'aaThreshold', 'autoColors', 'bgColor', 'borderThreshold', 'bgTolerance', 'chromaKey', 'lospecSlug', 'outputScale', 'outputWidth', 'outputHeight'];
 // Settings that open a file dialog instead of editing
 const FILE_SETTINGS = ['paletteFile'];
 // Nullable settings — can be turned off (null) with a clear button
@@ -678,7 +738,9 @@ function renderSettings(): void {
       html += `<span class="setting-label">${s.label}</span>`;
       html += `<span class="setting-value${changed}">`;
 
-      if (SELECT_SETTINGS.includes(s.key)) {
+      if (s.key === 'showAdvanced') {
+        html += `<span class="setting-toggle" data-key="showAdvanced">${escapeHtml(s.value)}</span>`;
+      } else if (SELECT_SETTINGS.includes(s.key)) {
         // Always render as dropdown
         html += renderInlineSelect(s.key);
       } else if (BOOLEAN_SETTINGS.includes(s.key)) {
@@ -791,6 +853,14 @@ function renderInlineInput(key: string): string {
       const val = c.gridPhaseY === null ? '' : c.gridPhaseY;
       return `<input class="setting-inline-input" type="text" value="${val}" placeholder="auto" data-key="${key}">`;
     }
+    case 'coarsen': {
+      const val = c.coarsen === null ? '' : c.coarsen;
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="off" data-key="${key}">`;
+    }
+    case 'minConfidence': {
+      const val = c.minConfidence === null ? '' : c.minConfidence.toFixed(2);
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="0.35" data-key="${key}">`;
+    }
     case 'maxGridCandidate': {
       return `<input class="setting-inline-input" type="text" value="${c.maxGridCandidate}" data-key="${key}">`;
     }
@@ -805,6 +875,10 @@ function renderInlineInput(key: string): string {
     case 'bgColor': {
       const val = c.bgColor ?? '';
       return `<input class="setting-inline-input" type="text" value="${escapeHtml(val)}" placeholder="auto (#RRGGBB)" data-key="${key}">`;
+    }
+    case 'chromaKey': {
+      const val = c.chromaKey ?? '';
+      return `<input class="setting-inline-input" type="text" value="${escapeHtml(val)}" placeholder="off (#RRGGBB)" data-key="${key}">`;
     }
     case 'borderThreshold': {
       const val = c.borderThreshold === null ? '' : c.borderThreshold.toFixed(2);
@@ -836,6 +910,10 @@ function renderInlineInput(key: string): string {
 }
 
 function startEditing(key: string): void {
+  if (key === 'showAdvanced') {
+    toggleAdvanced();
+    return;
+  }
   // Booleans toggle immediately
   if (BOOLEAN_SETTINGS.includes(key)) {
     adjustSetting(key, 1);
@@ -886,6 +964,9 @@ function clearSetting(key: string): void {
       }
       break;
     case 'bgColor': c.bgColor = null; break;
+    case 'chromaKey': c.chromaKey = null; break;
+    case 'coarsen': c.coarsen = null; break;
+    case 'minConfidence': c.minConfidence = null; break;
     case 'borderThreshold': c.borderThreshold = null; break;
     case 'outputScale': c.outputScale = null; break;
     case 'outputWidth': c.outputWidth = null; break;
@@ -924,6 +1005,14 @@ function commitEdit(key: string, rawValue: string): void {
         if (!isNaN(n) && n >= 0) c.gridPhaseY = n;
       }
       break;
+    case 'coarsen': {
+      const val = c.coarsen === null ? '' : c.coarsen;
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="off" data-key="${key}">`;
+    }
+    case 'minConfidence': {
+      const val = c.minConfidence === null ? '' : c.minConfidence.toFixed(2);
+      return `<input class="setting-inline-input" type="text" value="${val}" placeholder="0.35" data-key="${key}">`;
+    }
     case 'maxGridCandidate': {
       const n = parseInt(val);
       if (!isNaN(n) && n >= 2) c.maxGridCandidate = Math.min(64, n);
@@ -961,6 +1050,32 @@ function commitEdit(key: string, rawValue: string): void {
         if (/^#[0-9A-Fa-f]{6}$/.test(hex)) {
           c.bgColor = hex.toUpperCase();
         }
+      }
+      break;
+    case 'chromaKey':
+      if (val === '' || val === 'off') {
+        c.chromaKey = null;
+      } else {
+        const chromaHex = val.startsWith('#') ? val : '#' + val;
+        if (/^#[0-9A-Fa-f]{6}$/.test(chromaHex)) {
+          c.chromaKey = chromaHex.toUpperCase();
+        }
+      }
+      break;
+    case 'coarsen':
+      if (val === '' || val === 'off') {
+        c.coarsen = null;
+      } else {
+        const n = parseInt(val, 10);
+        if (!isNaN(n) && n >= 1) c.coarsen = Math.min(16, n);
+      }
+      break;
+    case 'minConfidence':
+      if (val === '' || val === 'auto') {
+        c.minConfidence = null;
+      } else {
+        const n = parseFloat(val);
+        if (!isNaN(n)) c.minConfidence = Math.max(0.0, Math.min(1.0, n));
       }
       break;
     case 'borderThreshold':
@@ -1038,6 +1153,12 @@ function commitEdit(key: string, rawValue: string): void {
 // Diagnostics rendering
 // ---------------------------------------------------------------------------
 
+// Grid pitches can be fractional (e.g. 10.667 for a 48-cell sprite at 512px)
+function fmtGrid(v: number | null | undefined): string {
+  if (v == null) return 'none';
+  return Number.isInteger(v) ? String(v) : v.toFixed(3);
+}
+
 function renderDiagnostics(): void {
   const info = state.imageInfo;
   if (!info) {
@@ -1049,9 +1170,16 @@ function renderDiagnostics(): void {
     return;
   }
 
+  let sizeStr = fmtGrid(info.gridSize);
+  if (info.gridSize != null && info.gridPitchY != null && info.gridPitchY !== info.gridSize) {
+    sizeStr = `${fmtGrid(info.gridSize)} × ${fmtGrid(info.gridPitchY)}`;
+  }
   let gridHtml = '';
-  gridHtml += `<div class="diag-item"><span class="label">Detected size</span><span class="value">${info.gridSize ?? 'none'}</span></div>`;
+  gridHtml += `<div class="diag-item"><span class="label">Detected size</span><span class="value">${sizeStr}</span></div>`;
   gridHtml += `<div class="diag-item"><span class="label">Confidence</span><span class="value">${info.gridConfidence != null ? (info.gridConfidence * 100).toFixed(1) + '%' : 'n/a'}</span></div>`;
+  if (info.lowConfidenceBlocks != null) {
+    gridHtml += `<div class="diag-item"><span class="label">Low-confidence blocks</span><span class="value">${info.lowConfidenceBlocks}</span></div>`;
+  }
   document.getElementById('diag-grid-info')!.innerHTML = gridHtml;
 
   let barsHtml = '';
@@ -1093,10 +1221,19 @@ function renderDiagnostics(): void {
 // Image loading and processing
 // ---------------------------------------------------------------------------
 
+// Raw IPC responses resolve to an ArrayBuffer over the custom-protocol
+// transport, but the postMessage fallback (used when the custom protocol is
+// unavailable) delivers the same bytes as a plain JSON number array. Blob
+// would silently stringify an array, so normalize before constructing one.
+function ipcBytes(buf: ArrayBuffer | Uint8Array | number[]): Uint8Array {
+  if (buf instanceof ArrayBuffer) return new Uint8Array(buf);
+  if (buf instanceof Uint8Array) return buf;
+  return new Uint8Array(buf);
+}
+
 async function loadImageBlob(which: string): Promise<string> {
-  const bytes = await invoke<number[]>('get_image', { which });
-  const arr = new Uint8Array(bytes);
-  const blob = new Blob([arr], { type: 'image/png' });
+  const buf = await invoke<ArrayBuffer | number[]>('get_image', { which });
+  const blob = new Blob([ipcBytes(buf)], { type: 'image/png' });
   return URL.createObjectURL(blob);
 }
 
@@ -1140,7 +1277,7 @@ async function openImage(path: string): Promise<void> {
 
     renderSettings();
     renderDiagnostics();
-    setStatus(`Loaded \u2014 ${info.width}\u00d7${info.height}, grid=${info.gridSize ?? 'none'}, ${info.uniqueColors} colors`, 'success');
+    setStatus(`Loaded \u2014 ${info.width}\u00d7${info.height}, grid=${fmtGrid(info.gridSize)}, ${info.uniqueColors} colors`, 'success');
   } catch (e) {
     hideWelcomeLoading();
     setStatus('Error: ' + e, 'error');
@@ -1154,6 +1291,8 @@ function buildProcessConfig(): ProcessConfig {
     gridPhaseX: c.gridPhaseX,
     gridPhaseY: c.gridPhaseY,
     maxGridCandidate: c.maxGridCandidate === 32 ? null : c.maxGridCandidate,
+    coarsen: c.coarsen,
+    minConfidence: c.minConfidence,
     noGridDetect: c.noGridDetect,
     downscaleMode: c.downscaleMode,
     aaThreshold: c.aaThreshold,
@@ -1166,6 +1305,7 @@ function buildProcessConfig(): ProcessConfig {
     borderThreshold: c.borderThreshold,
     bgTolerance: c.bgTolerance,
     floodFill: c.floodFill,
+    chromaKey: c.chromaKey,
     outputScale: c.outputScale,
     outputWidth: c.outputWidth,
     outputHeight: c.outputHeight,
@@ -1320,6 +1460,10 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
       e.preventDefault();
       const row = rows[state.settingsFocusIndex];
       if (row) {
+        if (row.key === 'showAdvanced') {
+          toggleAdvanced();
+          return;
+        }
         adjustSetting(row.key, 1);
         renderSettings();
         autoProcess();
@@ -1330,6 +1474,10 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
       e.preventDefault();
       const row = rows[state.settingsFocusIndex];
       if (row) {
+        if (row.key === 'showAdvanced') {
+          toggleAdvanced();
+          return;
+        }
         adjustSetting(row.key, -1);
         renderSettings();
         autoProcess();
@@ -1774,16 +1922,18 @@ async function gifPreviewAction(): Promise<void> {
   if (state.gifGenerating) return;
   readGifConfig();
   state.gifGenerating = true;
+  if (state.gifPreviewUrl) URL.revokeObjectURL(state.gifPreviewUrl);
   state.gifPreviewUrl = null;
   renderSheet();
   setStatus('Generating GIF preview...', 'processing');
   try {
-    const dataUrl = await invoke<string>('sheet_generate_gif', {
+    // sheet_generate_gif returns raw IPC bytes
+    const buf = await invoke<ArrayBuffer | number[]>('sheet_generate_gif', {
       mode: state.gifMode,
       row: state.gifMode === 'row' ? state.gifRow : null,
       fps: state.gifFps,
     });
-    state.gifPreviewUrl = dataUrl;
+    state.gifPreviewUrl = URL.createObjectURL(new Blob([ipcBytes(buf)], { type: 'image/gif' }));
     setStatus('GIF preview generated', 'success');
   } catch (e) {
     setStatus('GIF error: ' + e, 'error');

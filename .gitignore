@@ -16,7 +16,7 @@ test_images/
 !screenshots/**
 
 # Allow Tauri app icons
-!pixfix/icons/**
+!desktop/icons/**
 
 # Editor
 *.swp
@@ -25,3 +25,9 @@ test_images/
 
 # macOS
 .DS_Store
+
+# Built frontend bundle (bun build output; CI and tauri hooks rebuild it)
+desktop/ui/app.js
+
+# Real-image regression corpus is tracked despite the global image ignore
+!tests/corpus/*.png
